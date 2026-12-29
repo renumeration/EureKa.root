@@ -1,0 +1,69 @@
+# EureKa.root for Android
+
+Standalone Android app (APK) that turns a Meta Quest 3 / Quest 3S into the host for the Cranberry runtime root.
+
+## What it does
+
+- Downloads the Cranberry payload from this repository's GitHub raw files.
+- Talks to the headset's own **Wireless debugging ADB** on `127.0.0.1` using a bundled arm64 `adb` binary + platform and pairing flow.
+- Pushes the payload to `/data/local/tmp` and runs the KASLR leak → `wq7x_run` exploit → runtime Magisk session entirely on-device.
+- Same dark **EureKa.root** dashboard/console UI, adapted for touch.
+- **v1.1:** live Unroot, terminal command runner on the Console tab, LED colour presets, reboot button, animated UI and automatic display wake when the root chain finishes.
+- **v1.2:** live GitHub update checker. On launch (and from About → Check for updates) the app queries the latest release. If a newer version is published it shows a prompt and downloads the APK straight from GitHub into Downloads via Android DownloadManager. If there is no newer release it simply reports up to date.
+- **v1.3:** Domain Blocker (bind-mounted hosts file with Singularity's telemetry/social/auth/store/media/misc categories + custom domains) and OTA Update Blocker (updater URL redirects, defer/app-update/shutdown preferences, NuxOtaIntentService toggle).
+
+## Requirements
+
+- Meta Quest 3 (eureka, build `53145330044500520`) or Quest 3S (panther, build `4183210031400610`)
+- Kernel `5.10.252-ge3ce31dc3774` (verified by the payload)
+- Wireless debugging enabled in the headset's Developer settings
+- Internet access on the headset for the one-time payload download
+
+## Install & use
+
+1. Sideload [`EureKa.root.apk`](EureKa.root.apk):
+   ```
+   adb install -r android\EureKa.root.apk
+   ```
+   (or copy the APK to the headset and open it with the package installer)
+2. Open **EureKa.root** on the headset.
+3. The app automatically downloads the payload from GitHub.
+4. Tap **Connect** top-right:
+   - In the headset: **Settings → Developer → Wireless debugging → Pair device with pairing code**.
+   - Enter the **pairing port**, **6-digit code**, and the main **Wireless debugging connect port**.
+   - Tap **Pair + connect**. On later runs only the current connect port is needed.
+5. Tap **ROOT HEADSET**. The Console tab shows the probe/exploit output. The headset display is put to sleep during the race.
+6. After the root chain finishes the display wakes automatically and the app refreshes to show the root state. If it stays dark, press the power button once the run has finished.
+
+## Tweaks tab
+
+- **LED**: purple / cyan / blue / green / red / white / off.
+- **Unroot headset**: live runtime unroot using the bundled cleanup + probe scripts (asks for confirmation first).
+- **Reboot headset**: reboots so the one-attempt-per-boot record resets.
+- **Check root state**: reads `su -c id -u`, `au -c id -u` and SELinux over local ADB.
+- **Domain Blocker**: requires root; select categories and/or add custom domains, then Apply. Turn off unmounts the hosts file and removes `/data/adb/eureka/hosts`. Does not touch foreign hosts mounts.
+- **OTA Update Blocker**: requires root; blocks or restores Meta system/app updates.
+
+## How it works
+
+- The app bundles a standalone arm64 `adb` (AOSP adb 37.0.1, built by ShingWong08) as `libadb.so`. It runs `adb start-server`, `adb pair`, `adb connect`, `adb push`, and `adb shell` with its own ADB home under the app's files directory.
+- `assets/eureka_root.sh` is the on-device orchestrator: it validates device/build/kernel, checks the one-per-boot record, runs `wq7x_kprobe`, parses the kernel log tail for the `process_preds+0x6c8` WARN and `x28`, computes the KASLR slide, launches `wq7x_run` with the profile's tuned args (and slide for Quest 3S), and verifies `su`/`au`.
+- The exploit binaries/scripts themselves are downloaded from the repo root `out/`, `quest3s/out/` and `payload/` — nothing is hardcoded in the APK.
+
+## Build
+
+Requires Android SDK (platform 34, build-tools 36) and Android Studio's JBR.
+
+```
+powershell -ExecutionPolicy Bypass -File android\build.ps1
+```
+
+The build script uses `aapt2`, `javac`, `d8`, `zipalign` and `apksigner` directly. Keystore is generated as `android\debug.keystore` on first build.
+
+## Credit
+
+Cranberry payload and original host flow: **HorizonX-PC** by **Jamman101213** — https://github.com/Jamman101213/HorizonX-PC
+Bundled arm64 `adb`: **ShingWong08/adb-for-arm64** (AOSP adb 37.0.1) — licences under `third_party/adb/`.
+EureKa.root Android wrapper: original UI, downloader and orchestrator code.
+
+The upstream HorizonX-PC repository had no declared licence when this was extracted. Get permission before redistributing the payload publicly.

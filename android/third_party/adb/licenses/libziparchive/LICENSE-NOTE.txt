@@ -1,0 +1,6 @@
+aosp/libziparchive contains no license file of its own. Its Android.bp declares:
+
+    Android.bp:17:    default_applicable_licenses: ["Android-Apache-2.0"],
+
+i.e. the Apache License, Version 2.0. The full license text, as shipped in another
+AOSP checkout of this build, is adb/NOTICE.

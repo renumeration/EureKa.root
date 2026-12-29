@@ -1,0 +1,16 @@
+License texts copied verbatim from the AOSP source checkouts used for this build.
+
+adb: https://android.googlesource.com/platform/packages/modules/adb @ 9a91d7d1e4a70e449b87f7e4131b38869e92b5ef (2 file(s))
+core: https://android.googlesource.com/platform/system/core @ f27a8b52f9bf2b6c185c244ea0d7373df6ecfd8a (5 file(s))
+libbase: https://android.googlesource.com/platform/system/libbase @ fb6ac5c11eca32643491c8132575f33418d7f545 (1 file(s))
+logging: https://android.googlesource.com/platform/system/logging @ c9c510f8657ae7a57295409d3c24301122c4105b (1 file(s))
+libziparchive: https://android.googlesource.com/platform/system/libziparchive @ 34d05374ccef9b94740886ba56a9c777dc757dc6 (1 file(s))
+libprocinfo: https://android.googlesource.com/platform/system/libprocinfo @ 54cf7af5bbd9ac8613fe5101e955a02855943f7e (1 file(s))
+boringssl: https://android.googlesource.com/platform/external/boringssl @ 6f172f68409721f9e895a6c48d19f021690abbb7 (3 file(s))
+fmtlib: https://android.googlesource.com/platform/external/fmtlib @ 5dee8ff258e6e40937ac6d2d09be79c55472fe66 (3 file(s))
+libusb: https://android.googlesource.com/platform/external/libusb @ fbce15a18e8cf2eab115617792bfdf6c8487bc15 (3 file(s))
+protobuf: https://android.googlesource.com/platform/external/protobuf @ f3c560cc87d31ae82ddb44a8ece76bf9fa03e6e7 (3 file(s))
+abseil-cpp: https://android.googlesource.com/platform/external/abseil-cpp @ 288cea3b45e64002847f1b375d5cf85378319985 (2 file(s))
+brotli: https://android.googlesource.com/platform/external/brotli @ feaffbcd00d93a32f6369bd3710a12299c252887 (2 file(s))
+lz4: https://android.googlesource.com/platform/external/lz4 @ 5dff566f16daaf3aac03d59aa8522087d9c1f991 (2 file(s))
+zstd: https://android.googlesource.com/platform/external/zstd @ cd6bd429f88698f44d36661a4807bb048ae4f600 (3 file(s))

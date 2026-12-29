@@ -1,0 +1,32 @@
+adb for Android (arm64-v8a), built only from official AOSP sources
+
+AOSP tag:               android-17.0.0_r2
+adb commit:             9a91d7d1e4a70e449b87f7e4131b38869e92b5ef
+PLATFORM_TOOLS_VERSION: 37.0.1
+Android NDK:            r30 (30.0.16248370), ANDROID_PLATFORM=android-30, STL=c++_static
+Built (UTC):            2026-12-20T16:59:21Z
+CI run:                 https://github.com/ShingWong08/adb-for-arm64/actions/runs/50653214948
+Build recipe commit:    374cbe09cd2193f5c718ada6ff1c9e40ee7e7ece
+SHA-256:                8b94068cdb72eec0be703c130ac64cec312dd078e517930be3ae06444b8489e3
+Dynamic dependencies:   libz.so liblog.so libm.so libdl.so libc.so 
+
+Not included (their dependencies are outside the AOSP allowlist):
+  - mDNS service discovery (Rust libadbmdns)
+  - adb install --fastdeploy (frameworks/base libandroidfw, Java deploy agent)
+
+AOSP checkouts:
+  adb             platform/packages/modules/adb        9a91d7d1e4a70e449b87f7e4131b38869e92b5ef
+  core            platform/system/core                 f27a8b52f9bf2b6c185c244ea0d7373df6ecfd8a
+  libbase         platform/system/libbase              fb6ac5c11eca32643491c8132575f33418d7f545
+  logging         platform/system/logging              c9c510f8657ae7a57295409d3c24301122c4105b
+  libziparchive   platform/system/libziparchive        34d05374ccef9b94740886ba56a9c777dc757dc6
+  libprocinfo     platform/system/libprocinfo          54cf7af5bbd9ac8613fe5101e955a02855943f7e
+  boringssl       platform/external/boringssl          6f172f68409721f9e895a6c48d19f021690abbb7
+  fmtlib          platform/external/fmtlib             5dee8ff258e6e40937ac6d2d09be79c55472fe66
+  libusb          platform/external/libusb             fbce15a18e8cf2eab115617792bfdf6c8487bc15
+  protobuf        platform/external/protobuf           f3c560cc87d31ae82ddb44a8ece76bf9fa03e6e7
+  abseil-cpp      platform/external/abseil-cpp         288cea3b45e64002847f1b375d5cf85378319985
+  brotli          platform/external/brotli             feaffbcd00d93a32f6369bd3710a12299c252887
+  lz4             platform/external/lz4                5dff566f16daaf3aac03d59aa8522087d9c1f991
+  zstd            platform/external/zstd               cd6bd429f88698f44d36661a4807bb048ae4f600
+  development     platform/development                 372f46291684057a0740d9fb55c9490da27a2cd2

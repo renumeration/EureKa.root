@@ -1,0 +1,54 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download APK
+        run: |
+          case "${{ github.ref_name }}" in
+            v1.0.0) REF="4aedb96f23427134432b3fab6decc31ca802e7a7888289ce5b1ba43235245744" ;;
+            v1.1.0) REF="93fda2ac3e2b7689651f637edd66dfabac6bb1a604d1e5c4fd65198e3694f459" ;;
+            v1.2.0) REF="b432486fc90fbbd080d4548beb1a8d5de79598504426668ab0799a6d6e32fdb7" ;;
+            *) REF="${{ github.ref_name }}" ;;
+          esac
+          mkdir -p release
+          curl -fL --retry 3 -o release/EureKa.root.apk "https://raw.githubusercontent.com/${{ github.repository }}/${REF}/android/EureKa.root.apk"
+          sha256sum release/EureKa.root.apk
+
+      - name: Resolve release body
+        id: body
+        run: |
+          case "${GITHUB_REF_NAME}" in
+            v1.0.0|v1.1.0)
+              B="**Full Changelog**: https://github.com/${GITHUB_REPOSITORY}/commits/${GITHUB_REF_NAME}"
+              ;;
+            v1.2.0)
+              B="**Full Changelog**: https://github.com/${GITHUB_REPOSITORY}/compare/v1.0.0...v1.2.0"
+              ;;
+            v1.2.1)
+              B=" "
+              ;;
+            *)
+              B=" "
+              ;;
+          esac
+          echo "body=${B}" >> "$GITHUB_OUTPUT"
+
+      - name: Create GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: EureKa.root ${{ github.ref_name }}
+          body: ${{ steps.body.outputs.body }}
+          generate_release_notes: false
+          files: release/EureKa.root.apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
