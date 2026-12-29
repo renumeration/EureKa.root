@@ -11,6 +11,7 @@ Standalone Android app (APK) that turns a Meta Quest 3 / Quest 3S into the host 
 - **v1.1:** live Unroot, terminal command runner on the Console tab, LED colour presets, reboot button, animated UI and automatic display wake when the root chain finishes.
 - **v1.2:** live GitHub update checker. On launch (and from About → Check for updates) the app queries the latest release. If a newer version is published it shows a prompt and downloads the APK straight from GitHub into Downloads via Android DownloadManager. If there is no newer release it simply reports up to date.
 - **v1.3:** Domain Blocker (bind-mounted hosts file with Singularity's telemetry/social/auth/store/media/misc categories + custom domains) and OTA Update Blocker (updater URL redirects, defer/app-update/shutdown preferences, NuxOtaIntentService toggle).
+- **v1.4:** OTA hardening. Disables `com.oculus.updater` and `com.oculus.nux.ota`, redirects updater URLs, sets `ota_disable_automatic_update`, turns defer/app-update/shutdown preferences off, restricts both packages in the background, cancels in-progress/pending `update_engine` work and runs a live guard that cancels new attempts. Adds an Update / OTA domain category (selected by default).
 
 ## Requirements
 
@@ -42,7 +43,7 @@ Standalone Android app (APK) that turns a Meta Quest 3 / Quest 3S into the host 
 - **Reboot headset**: reboots so the one-attempt-per-boot record resets.
 - **Check root state**: reads `su -c id -u`, `au -c id -u` and SELinux over local ADB.
 - **Domain Blocker**: requires root; select categories and/or add custom domains, then Apply. Turn off unmounts the hosts file and removes `/data/adb/eureka/hosts`. Does not touch foreign hosts mounts.
-- **OTA Update Blocker**: requires root; blocks or restores Meta system/app updates.
+- **OTA Update Blocker**: requires root; blocks or restores Meta system/app updates. Block uses package disable for `com.oculus.updater` + `com.oculus.nux.ota`, URL and auto-OTA overrides, update preferences, standby/appops restrictions, `update_engine_client --cancel/--reset_status`, and a live `update_engine_client --follow` guard. The live guard is a root process; package/settings layers persist across reboot, the guard does not. Restore stops the guard, re-enables both packages/components and restores stock preferences; reboot if the updater does not resume on its own.
 
 ## How it works
 
@@ -63,6 +64,8 @@ The build script uses `aapt2`, `javac`, `d8`, `zipalign` and `apksigner` directl
 ## Credit
 
 Cranberry payload and original host flow: **HorizonX-PC** by **Jamman101213** — https://github.com/Jamman101213/HorizonX-PC
+Domain-block list and update-blocker reference: **Singularity** by **Lumince** — https://github.com/Lumince/singularity
+Live update-engine cancel/watch pattern: **EventHorizon** by **veygax** — https://github.com/veygax/eventhorizon
 Bundled arm64 `adb`: **ShingWong08/adb-for-arm64** (AOSP adb 37.0.1) — licences under `third_party/adb/`.
 EureKa.root Android wrapper: original UI, downloader and orchestrator code.
 

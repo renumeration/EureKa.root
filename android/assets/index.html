@@ -117,7 +117,7 @@
     </nav>
     <div class="side-foot">
       <div class="dev-dot" id="sideDevice">● No device info</div>
-      <div class="ver">v1.3 · standalone APK</div>
+      <div class="ver">v1.4 · standalone APK</div>
     </div>
   </aside>
 
@@ -179,7 +179,7 @@
       </div>
       <div class="card about-card">
         <h3>Domain Blocker</h3>
-        <p>Blocks Meta telemetry/tracking domains by bind-mounting a hosts file over <code>/system/etc/hosts</code>. Categories are taken from Singularity's hosts list. Requires root. Blocking Auth/Store/Media categories can break login, Store or media features.</p>
+        <p>Blocks Meta telemetry/tracking domains by bind-mounting a hosts file over <code>/system/etc/hosts</code>. Categories are taken from Singularity's hosts list; <b>Update / OTA</b> is selected by default. Requires root. Blocking Auth/Store/Media categories can break login, Store or media features.</p>
         <div id="domainCats"></div>
         <div class="field" style="margin-top:10px;">
           <label>Custom domains (one per line, or comma separated)</label>
@@ -194,7 +194,7 @@
       </div>
       <div class="card about-card">
         <h3>OTA Update Blocker</h3>
-        <p>Blocks Meta system updates: redirects the updater URLs to 127.0.0.1, sets auto-update/defer/shutdown update preferences to off/deferred, and disables NuxOtaIntentService. Requires root.</p>
+        <p>Full anti-update lock: disables the <code>com.oculus.updater</code> and <code>com.oculus.nux.ota</code> packages, redirects OTA URLs to 127.0.0.1, turns off auto/shutdown updates, restricts both packages in the background, cancels current <code>update_engine</code> work and arms a live guard that cancels new update attempts. Requires root. Package and settings blocks persist across reboots; the live guard does not, so reapply after a reboot to rearm it. Pair with the Update / OTA domain category.</p>
         <div class="btn-row">
           <button class="btn small" id="otaApplyBtn">Block updates</button>
           <button class="btn small" id="otaRestoreBtn">Restore updates</button>
@@ -217,7 +217,7 @@
     <section class="page" id="page-about">
       <div class="card about-card">
         <h3>EureKa.root for Android</h3>
-        <p>An independent mobile UI for the <b>Cranberry</b> runtime root payload for Meta Quest 3 and Quest 3S. The app downloads the payload from this project's GitHub repository and stages it through the headset's own wireless ADB connection. <b>v1.3</b> adds a live GitHub update checker plus Domain Blocker and OTA Update Blocker tweaks derived from Singularity.</p>
+        <p>An independent mobile UI for the <b>Cranberry</b> runtime root payload for Meta Quest 3 and Quest 3S. The app downloads the payload from this project's GitHub repository and stages it through the headset's own wireless ADB connection. <b>v1.4</b> strengthens the OTA Update Blocker with package-level updater disabling, background restrictions, update_engine cancellation and a live anti-update guard.</p>
         <h3>Credits &amp; provenance</h3>
         <ul>
           <li>Payload / exploit / original host flow: <b>HorizonX-PC</b> by Jamman101213 — <a href="https://github.com/Jamman101213/HorizonX-PC">github.com/Jamman101213/HorizonX-PC</a></li>
@@ -465,7 +465,10 @@
     else if (ev.type === 'domain' || ev.type === 'ota'){
       const el = $(ev.type === 'domain' ? 'domainMsg' : 'otaMsg');
       el.textContent = ev.text || '';
-      el.className = 'msg' + (ev.state === 'on' || ev.state === 'off' ? ' green' : ev.state === 'error' ? ' red' : ev.state === 'foreign' ? ' amber' : ' accent');
+      if (ev.state === 'on' || ev.state === 'off') el.className = 'msg green';
+      else if (ev.state === 'error') el.className = 'msg red';
+      else if (ev.state === 'foreign' || ev.state === 'partial') el.className = 'msg amber';
+      else el.className = 'msg accent';
       if (ev.state === 'working') toast(ev.text || 'Working…');
     }
     renderRoot();
@@ -560,11 +563,11 @@
   $('domainRefreshBtn').addEventListener('click', () => { if (typeof Android !== 'undefined') Android.checkDomainBlock(); });
   $('otaApplyBtn').addEventListener('click', () => {
     if (typeof Android === 'undefined') return;
-    showConfirm('Block OTA updates?', 'Redirects the Quest updater to 127.0.0.1, sets update preferences to defer/off, and disables NuxOtaIntentService. Requires root. Restore from this page when you want updates again.', () => Android.applyOtaBlock());
+    showConfirm('Block OTA updates?', 'Disables com.oculus.updater and com.oculus.nux.ota, redirects OTA URLs to 127.0.0.1, turns update preferences off, restricts background access, cancels current update_engine work and arms a live guard. Requires root. If an update is already pending, apply before rebooting. Restore from this page when you want updates again.', () => Android.applyOtaBlock());
   });
   $('otaRestoreBtn').addEventListener('click', () => {
     if (typeof Android === 'undefined') return;
-    showConfirm('Restore OTA updates?', 'Clears the updater URL overrides, restores the default update preferences and re-enables NuxOtaIntentService.', () => Android.restoreOtaBlock());
+    showConfirm('Restore OTA updates?', 'Stops the live guard, re-enables the updater and NUX OTA packages/components, clears the URL and auto-OTA overrides and restores the stock update preferences. Reboot the headset if the updater does not resume by itself.', () => Android.restoreOtaBlock());
   });
   $('otaRefreshBtn').addEventListener('click', () => { if (typeof Android !== 'undefined') Android.checkOtaBlock(); });
   $('clearLogBtn').addEventListener('click', () => { S.logs = []; $('consoleBox').textContent = ''; });

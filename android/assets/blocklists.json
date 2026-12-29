@@ -1,109 +1,130 @@
 {
-    "categories":  [
-                       {
-                           "domains":  [
-                                           "graph.oculus.com",
-                                           "graph.facebook.com",
-                                           "analytics.facebook.com",
-                                           "connect.facebook.net",
-                                           "edge-mqtt.facebook.com",
-                                           "mqtt-mini.facebook.com",
-                                           "logging.facebook.com",
-                                           "b-graph.facebook.com",
-                                           "upload.facebook.com",
-                                           "rupload.facebook.com",
-                                           "realitylabs-graph.facebook.com",
-                                           "beacons.gvt2.com",
-                                           "beacons.gcp.gvt2.com",
-                                           "beacons5.gvt2.com",
-                                           "shortwave.facebook.com"
-                                       ],
-                           "name":  "Telemetry / Analytics"
-                       },
-                       {
-                           "domains":  [
-                                           "presence.oculus.com",
-                                           "social.oculus.com",
-                                           "api.facebook.com",
-                                           "portal.fb.com",
-                                           "horizon.meta.com"
-                                       ],
-                           "name":  "Presence / Social"
-                       },
-                       {
-                           "domains":  [
-                                           "secure.oculus.com",
-                                           "auth.oculus.com",
-                                           "api.oculus.com",
-                                           "graph.facebook.net",
-                                           "facebook.com",
-                                           "www.facebook.com",
-                                           "web.facebook.com",
-                                           "oculus.com",
-                                           "www.oculus.com",
-                                           "meta.graph.meta.com",
-                                           "meta.graph.facebook.com",
-                                           "gateway.facebook.com",
-                                           "graph.facebook-hardware.com",
-                                           "graph-fallback.oculus.com",
-                                           "www.meta.com",
-                                           "messenger.com",
-                                           "www.messenger.com",
-                                           "msngr.com",
-                                           "www.msngr.com",
-                                           "m.me",
-                                           "www.m.me",
-                                           "familycenter.messenger.com"
-                                       ],
-                           "name":  "Auth / Account"
-                       },
-                       {
-                           "domains":  [
-                                           "store.oculus.com",
-                                           "securecdn.oculus.com",
-                                           "scontent.oculuscdn.com",
-                                           "cdn.oculus.com",
-                                           "securecdn-ams4-1.oculus.com",
-                                           "static.xx.fbcdn.net",
-                                           "ugc.oculuscdn.com",
-                                           "cdn.fbsbx.com",
-                                           "scontent-ams4-1.oculuscdn.com",
-                                           "scontent-ams2-1.oculuscdn.com",
-                                           "scontent-ams4-1.xx.fbcdn.net",
-                                           "scontent-ams2-1.xx.fbcdn.net",
-                                           "scontent.xx.fbcdn.net",
-                                           "scontent-ord5-2.xx.fbcdn.net",
-                                           "scontent-ord5-1.xx.fbcdn.net",
-                                           "scontent-man2-1.xx.fbcdn.net",
-                                           "scontent-lhr6-2.xx.fbcdn.net",
-                                           "scontent-lga3-3.xx.fbcdn.net",
-                                           "scontent-lax3-1.xx.fbcdn.net",
-                                           "scontent-dfw5-3.xx.fbcdn.net",
-                                           "scontent-det1-1.xx.fbcdn.net",
-                                           "scontent-atl3-1.xx.fbcdn.net",
-                                           "scontent.fluk1-1.fna.fbcdn.net",
-                                           "scontent.fcps3-1.fna.fbcdn.net",
-                                           "scontent.fagc3-2.fna.fbcdn.net",
-                                           "scontent.fagc3-1.fna.fbcdn.net"
-                                       ],
-                           "name":  "Store / Entitlements"
-                       },
-                       {
-                           "domains":  [
-                                           "video.oculus.com",
-                                           "media.oculuscdn.com",
-                                           "lookaside.facebook.com",
-                                           "lookaside.fbsbx.com"
-                                       ],
-                           "name":  "Media / Streaming"
-                       },
-                       {
-                           "domains":  [
-                                           "star.c10r.facebook.com",
-                                           "b-www.facebook.com"
-                                       ],
-                           "name":  "Misc Backend / Services"
-                       }
-                   ],
-    "source":  "Lumince/singularity hosts"
+  "categories": [
+    {
+      "domains": [
+        "graph.oculus.com",
+        "graph.facebook.com",
+        "analytics.facebook.com",
+        "connect.facebook.net",
+        "edge-mqtt.facebook.com",
+        "mqtt-mini.facebook.com",
+        "logging.facebook.com",
+        "b-graph.facebook.com",
+        "upload.facebook.com",
+        "rupload.facebook.com",
+        "realitylabs-graph.facebook.com",
+        "beacons.gvt2.com",
+        "beacons.gcp.gvt2.com",
+        "beacons5.gvt2.com",
+        "shortwave.facebook.com"
+      ],
+      "name": "Telemetry / Analytics"
+    },
+    {
+      "domains": [
+        "presence.oculus.com",
+        "social.oculus.com",
+        "api.facebook.com",
+        "portal.fb.com",
+        "horizon.meta.com"
+      ],
+      "name": "Presence / Social"
+    },
+    {
+      "domains": [
+        "secure.oculus.com",
+        "auth.oculus.com",
+        "api.oculus.com",
+        "graph.facebook.net",
+        "facebook.com",
+        "www.facebook.com",
+        "web.facebook.com",
+        "oculus.com",
+        "www.oculus.com",
+        "meta.graph.meta.com",
+        "meta.graph.facebook.com",
+        "gateway.facebook.com",
+        "graph.facebook-hardware.com",
+        "graph-fallback.oculus.com",
+        "www.meta.com",
+        "messenger.com",
+        "www.messenger.com",
+        "msngr.com",
+        "www.msngr.com",
+        "m.me",
+        "www.m.me",
+        "familycenter.messenger.com"
+      ],
+      "name": "Auth / Account"
+    },
+    {
+      "domains": [
+        "store.oculus.com",
+        "securecdn.oculus.com",
+        "scontent.oculuscdn.com",
+        "cdn.oculus.com",
+        "securecdn-ams4-1.oculus.com",
+        "static.xx.fbcdn.net",
+        "ugc.oculuscdn.com",
+        "cdn.fbsbx.com",
+        "scontent-ams4-1.oculuscdn.com",
+        "scontent-ams2-1.oculuscdn.com",
+        "scontent-ams4-1.xx.fbcdn.net",
+        "scontent-ams2-1.xx.fbcdn.net",
+        "scontent.xx.fbcdn.net",
+        "scontent-ord5-2.xx.fbcdn.net",
+        "scontent-ord5-1.xx.fbcdn.net",
+        "scontent-man2-1.xx.fbcdn.net",
+        "scontent-lhr6-2.xx.fbcdn.net",
+        "scontent-lga3-3.xx.fbcdn.net",
+        "scontent-lax3-1.xx.fbcdn.net",
+        "scontent-dfw5-3.xx.fbcdn.net",
+        "scontent-det1-1.xx.fbcdn.net",
+        "scontent-atl3-1.xx.fbcdn.net",
+        "scontent.fluk1-1.fna.fbcdn.net",
+        "scontent.fcps3-1.fna.fbcdn.net",
+        "scontent.fagc3-2.fna.fbcdn.net",
+        "scontent.fagc3-1.fna.fbcdn.net"
+      ],
+      "name": "Store / Entitlements"
+    },
+    {
+      "domains": [
+        "video.oculus.com",
+        "media.oculuscdn.com",
+        "lookaside.facebook.com",
+        "lookaside.fbsbx.com"
+      ],
+      "name": "Media / Streaming"
+    },
+    {
+      "domains": [
+        "star.c10r.facebook.com",
+        "b-www.facebook.com"
+      ],
+      "name": "Misc Backend / Services"
+    },
+    {
+      "name": "Update / OTA",
+      "domains": [
+        "update.oculus.com",
+        "software.oculus.com",
+        "graph.oculus.com",
+        "graph-fallback.oculus.com",
+        "realitylabs-graph.oculus.com",
+        "graph.facebook-hardware.com",
+        "oculuscdn.com",
+        "securecdn.oculus.com",
+        "scontent.oculuscdn.com",
+        "scontent-ams4-1.oculuscdn.com",
+        "scontent-ams2-1.oculuscdn.com",
+        "scontent-ams4-1.xx.fbcdn.net",
+        "scontent-ams2-1.xx.fbcdn.net",
+        "horizon.meta.com",
+        "portal.fb.com",
+        "b-www.facebook.com"
+      ]
+    }
+  ],
+  "source": "Lumince/singularity hosts + OTA endpoints from public Quest update blocker lists"
 }

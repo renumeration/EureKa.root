@@ -42,10 +42,13 @@ import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public class MainActivity extends Activity {
     private static final String BASE = "https://raw.githubusercontent.com/renumeration/EureKa.root/main/";
     private static final String EXPECTED_KERNEL = "5.10.252-ge3ce31dc3774";
+    private static final Pattern INTEGER = Pattern.compile("-?\\d+");
     private static final String[] REMOTE_FILES = {
             "wq7x_run", "wq7x_kprobe", "cranberry_payload.sh", "session.sh",
             "singularity_magisk.sh", "guard.sh", "librootbeer_su.so",
@@ -62,6 +65,7 @@ public class MainActivity extends Activity {
     private File rootScriptLocal;
     private File unrootCleanupLocal;
     private File unrootProbeLocal;
+    private File otaGuardLocal;
 
     private static final class Profile {
         String key = "";
@@ -124,6 +128,8 @@ public class MainActivity extends Activity {
         copyAsset("unroot_cleanup.sh", unrootCleanupLocal);
         unrootProbeLocal = new File(getFilesDir(), "unroot_probe.sh");
         copyAsset("unroot_probe.sh", unrootProbeLocal);
+        otaGuardLocal = new File(getFilesDir(), "eureka_ota_guard.sh");
+        copyAsset("ota_guard.sh", otaGuardLocal);
 
         web = new WebView(this);
         WebSettings s = web.getSettings();
@@ -727,21 +733,39 @@ public class MainActivity extends Activity {
         return r.out.contains("SU=0") || r.out.contains("AU=0");
     }
 
-    private AdbResult runRootScript(String name, String script, long timeoutMs) throws IOException {
+    private File stageLocalScript(String name, String script) throws IOException {
         File f = new File(getFilesDir(), name);
         try (OutputStream out = new FileOutputStream(f)) {
             out.write(script.getBytes(StandardCharsets.UTF_8));
         }
+        return f;
+    }
+
+    private AdbResult runScript(String name, String script, boolean asRoot, long timeoutMs) throws IOException {
+        File f = stageLocalScript(name, script);
         String remote = "/data/local/tmp/" + name;
         AdbResult p = adb(20000, "push", f.getAbsolutePath(), remote);
         if (p.code != 0) throw new IOException("adb push failed for " + name);
-        AdbResult r = adb(timeoutMs, "shell", "su -c 'sh " + remote + "'");
-        if (!r.out.contains("__HX_")) {
-            AdbResult r2 = adb(timeoutMs, "shell", "au -c 'sh " + remote + "'");
-            if (r2.out.contains("__HX_")) r = r2;
+        AdbResult r;
+        if (asRoot) {
+            r = adb(timeoutMs, "shell", "su -c 'sh " + remote + "'");
+            if (!r.out.contains("__HX_")) {
+                AdbResult r2 = adb(timeoutMs, "shell", "au -c 'sh " + remote + "'");
+                if (r2.out.contains("__HX_")) r = r2;
+            }
+        } else {
+            r = adb(timeoutMs, "shell", "sh " + remote);
         }
         adb(8000, "shell", "rm -f " + remote);
         return r;
+    }
+
+    private AdbResult runRootScript(String name, String script, long timeoutMs) throws IOException {
+        return runScript(name, script, true, timeoutMs);
+    }
+
+    private AdbResult runShellScript(String name, String script, long timeoutMs) throws IOException {
+        return runScript(name, script, false, timeoutMs);
     }
 
     private String readAssetText(String name) throws IOException {
@@ -887,20 +911,93 @@ public class MainActivity extends Activity {
             emitTweak("ota", "error", "ADB not connected.");
             return;
         }
-        String cmd = "echo URL=$(settings get global ota_update_server_url 2>/dev/null); echo DL=$(settings get global ota_download_url 2>/dev/null); echo DEFER=$(/system_ext/bin/oculuspreferences --getc auto_up_defer_time_ms 2>&1 | tr '\\n' ' '); echo APP=$(/system_ext/bin/oculuspreferences --getc app_auto_updates_enabled 2>&1 | tr '\\n' ' '); echo SHUT=$(/system_ext/bin/oculuspreferences --getc update_before_shutdown_enabled 2>&1 | tr '\\n' ' ')";
-        AdbResult r = adb(15000, "shell", cmd);
-        String url = "", dl = "", defer = "", app = "", shut = "";
-        for (String line : r.out.split("\\r?\\n")) {
-            if (line.startsWith("URL=")) url = line.substring(4).trim();
-            if (line.startsWith("DL=")) dl = line.substring(3).trim();
-            if (line.startsWith("DEFER=")) defer = line.substring(6).trim();
-            if (line.startsWith("APP=")) app = line.substring(4).trim();
-            if (line.startsWith("SHUT=")) shut = line.substring(5).trim();
+        try {
+            String script = readAssetText("ota_status.sh");
+            AdbResult r;
+            if (rootAvailable()) {
+                r = runRootScript("eureka_ota_status.sh", script, 20000);
+                if (!r.out.contains("__HX_OTA_STATUS__=1")) {
+                    r = runShellScript("eureka_ota_status.sh", script, 20000);
+                }
+            } else {
+                r = runShellScript("eureka_ota_status.sh", script, 20000);
+            }
+            if (!r.out.contains("__HX_OTA_STATUS__=1")) {
+                emitTweak("ota", "error", "OTA status check failed: " + r.out.trim());
+                return;
+            }
+            String upi = "0", upd = "0", nuxi = "0", nuxd = "0", guard = "0", root = "0", uec = "0";
+            String url = "", dl = "", otaoff = "", defer = "", app = "", shut = "";
+            for (String line : r.out.split("\\r?\\n")) {
+                if (line.startsWith("UPI=")) upi = line.substring(4).trim();
+                else if (line.startsWith("UPD=")) upd = line.substring(4).trim();
+                else if (line.startsWith("NUXI=")) nuxi = line.substring(5).trim();
+                else if (line.startsWith("NUXD=")) nuxd = line.substring(5).trim();
+                else if (line.startsWith("GUARD=")) guard = line.substring(6).trim();
+                else if (line.startsWith("ROOT=")) root = line.substring(5).trim();
+                else if (line.startsWith("UEC=")) uec = line.substring(4).trim();
+                else if (line.startsWith("URL=")) url = line.substring(4).trim();
+                else if (line.startsWith("DL=")) dl = line.substring(3).trim();
+                else if (line.startsWith("OTAOFF=")) otaoff = line.substring(7).trim();
+                else if (line.startsWith("DEFER=")) defer = line.substring(6).trim();
+                else if (line.startsWith("APP=")) app = line.substring(4).trim();
+                else if (line.startsWith("SHUT=")) shut = line.substring(5).trim();
+            }
+            boolean rootOn = "1".equals(root);
+            boolean upInstalled = "1".equals(upi);
+            boolean upDisabled = "1".equals(upd);
+            boolean nuxInstalled = "1".equals(nuxi);
+            boolean nuxDisabled = "1".equals(nuxd);
+            boolean upOk = !upInstalled || upDisabled;
+            boolean nuxOk = !nuxInstalled || nuxDisabled;
+            boolean guardOn = "1".equals(guard);
+            boolean uecOk = "1".equals(uec);
+            boolean urlAny = url.contains("127.0.0.1") || dl.contains("127.0.0.1");
+            boolean urlBlocked = url.contains("127.0.0.1") && dl.contains("127.0.0.1");
+            boolean autoBlocked = "1".equals(otaoff);
+            boolean prefsBlocked = "999999999999".equals(lastInteger(defer))
+                    && "0".equals(lastInteger(app))
+                    && "0".equals(lastInteger(shut));
+            boolean prefsTouched = "999999999999".equals(lastInteger(defer))
+                    || "0".equals(lastInteger(app))
+                    || "0".equals(lastInteger(shut));
+            boolean full = urlBlocked && autoBlocked && upOk && nuxOk && (!rootOn || prefsBlocked);
+            boolean any = urlAny || autoBlocked || (rootOn && prefsTouched) || guardOn
+                    || (upInstalled && upDisabled) || (nuxInstalled && nuxDisabled);
+            String state = full ? "on" : (any ? "partial" : "off");
+            StringBuilder summary = new StringBuilder();
+            summary.append("URLs: ").append(urlBlocked ? "127.0.0.1" : (urlAny ? "partly redirected" : "stock"));
+            summary.append(" | auto-OTA: ").append(autoBlocked ? "off" : "stock");
+            summary.append(" | prefs: ");
+            if (rootOn) summary.append(prefsBlocked ? "defer/app/shutdown off" : "not fully set");
+            else summary.append("unreadable (root offline)");
+            summary.append(" | updater pkg: ").append(pkgState(upInstalled, upDisabled));
+            summary.append(" | NUX pkg: ").append(pkgState(nuxInstalled, nuxDisabled));
+            summary.append(" | live guard: ").append(guardOn ? "running" : "off");
+            if (!guardOn && !uecOk) summary.append(" (update_engine_client unavailable)");
+            String text;
+            if (full) text = "OTA Update Blocker active. " + summary;
+            else if (any) text = "OTA Update Blocker partial. " + summary;
+            else text = "OTA Update Blocker off. " + summary;
+            if (full && !guardOn && uecOk) text += " Live guard not running; reapply Block updates to rearm it.";
+            else if (!full && any) text += " Reapply Block updates to restore the missing layers.";
+            emitTweak("ota", state, text);
+        } catch (Exception e) {
+            emitTweak("ota", "error", "OTA status error: " + e.getMessage());
         }
-        boolean blocked = url.contains("127.0.0.1") || defer.equals("999999999999") || app.equals("0") || shut.equals("0");
-        String summary = "URLs: " + (url.isEmpty() ? "stock" : url) + " | defer: " + defer + " | app updates: " + app + " | shutdown updates: " + shut;
-        if (blocked) emitTweak("ota", "on", "OTA Update Blocker active. " + summary);
-        else emitTweak("ota", "off", "OTA Update Blocker off. " + summary);
+    }
+
+    private static String pkgState(boolean installed, boolean disabled) {
+        if (!installed) return "not installed";
+        return disabled ? "disabled" : "ENABLED";
+    }
+
+    private static String lastInteger(String s) {
+        if (s == null) return "";
+        Matcher m = INTEGER.matcher(s);
+        String last = "";
+        while (m.find()) last = m.group();
+        return last;
     }
 
     private void applyOtaBlock() {
@@ -912,27 +1009,16 @@ public class MainActivity extends Activity {
             emitTweak("ota", "error", "Root is required. Root the headset first.");
             return;
         }
-        emitTweak("ota", "working", "Disabling OTA updates...");
+        emitTweak("ota", "working", "Applying OTA block and arming live guard...");
         try {
-            String script =
-                    "ota_fail=0\n" +
-                    "ota_try() { n=\"$1\"; shift; o=\"$(\"$@\" 2>&1)\"; r=$?; if [ $r -ne 0 ]; then ota_fail=1; echo \"__HX_OTA_FAIL__=$n: $o\"; fi; }\n" +
-                    "ota_try ota_update_server_url settings put global ota_update_server_url http://127.0.0.1/\n" +
-                    "ota_try ota_download_url settings put global ota_download_url http://127.0.0.1/\n" +
-                    "ota_try auto_up_defer_time_ms /system_ext/bin/oculuspreferences --setc auto_up_defer_time_ms 999999999999\n" +
-                    "ota_try app_auto_updates_enabled /system_ext/bin/oculuspreferences --setc app_auto_updates_enabled 0\n" +
-                    "ota_try update_before_shutdown_enabled /system_ext/bin/oculuspreferences --setc update_before_shutdown_enabled 0\n" +
-                    "if pm list packages 2>/dev/null | grep -q '^package:com.oculus.nux.ota$'; then\n" +
-                    "  ota_try disable_nuxota pm disable --user 0 com.oculus.nux.ota/.NuxOtaIntentService\n" +
-                    "fi\n" +
-                    "echo __HX_OTA_FAIL=$ota_fail\n" +
-                    "if [ $ota_fail -eq 0 ]; then echo __HX_OTA_OK__=1; else echo __HX_OTA_OK__=0; fi\n";
-            AdbResult r = runRootScript("eureka_ota_block.sh", script, 45000);
+            AdbResult gp = adb(20000, "push", otaGuardLocal.getAbsolutePath(), "/data/local/tmp/eureka_ota_guard.stage");
+            if (gp.code != 0) emitLog("Live guard push failed: " + gp.out.trim());
+            AdbResult r = runRootScript("eureka_ota_block.sh", readAssetText("ota_block.sh"), 60000);
             for (String line : r.out.split("\\r?\\n")) emitLog(line);
             if (r.out.contains("__HX_OTA_OK__=1")) {
-                emitTweak("ota", "on", "OTA updates blocked: updater URLs redirected to 127.0.0.1, preferences set to defer/off, NuxOtaIntentService disabled.");
+                checkOtaBlock();
             } else {
-                emitTweak("ota", "error", "OTA blocker failed: " + r.out.trim());
+                emitTweak("ota", "error", "OTA blocker incomplete: " + r.out.trim());
             }
         } catch (Exception e) {
             emitTweak("ota", "error", "OTA blocker error: " + e.getMessage());
@@ -948,25 +1034,15 @@ public class MainActivity extends Activity {
             emitTweak("ota", "error", "Root is required.");
             return;
         }
-        emitTweak("ota", "working", "Restoring OTA updates...");
+        emitTweak("ota", "working", "Stopping live guard and restoring OTA updates...");
         try {
-            String script =
-                    "ota_fail=0\n" +
-                    "ota_try() { n=\"$1\"; shift; o=\"$(\"$@\" 2>&1)\"; r=$?; if [ $r -ne 0 ]; then ota_fail=1; echo \"__HX_OTA_FAIL__=$n: $o\"; fi; }\n" +
-                    "ota_try ota_update_server_url settings delete global ota_update_server_url\n" +
-                    "ota_try ota_download_url settings delete global ota_download_url\n" +
-                    "ota_try auto_up_defer_time_ms /system_ext/bin/oculuspreferences --setc auto_up_defer_time_ms 2592000000\n" +
-                    "ota_try app_auto_updates_enabled /system_ext/bin/oculuspreferences --setc app_auto_updates_enabled 1\n" +
-                    "ota_try update_before_shutdown_enabled /system_ext/bin/oculuspreferences --setc update_before_shutdown_enabled 1\n" +
-                    "if pm list packages 2>/dev/null | grep -q '^package:com.oculus.nux.ota$'; then\n" +
-                    "  ota_try enable_nuxota pm enable --user 0 com.oculus.nux.ota/.NuxOtaIntentService\n" +
-                    "fi\n" +
-                    "echo __HX_OTA_FAIL=$ota_fail\n" +
-                    "if [ $ota_fail -eq 0 ]; then echo __HX_OTA_OK__=1; else echo __HX_OTA_OK__=0; fi\n";
-            AdbResult r = runRootScript("eureka_ota_restore.sh", script, 45000);
+            AdbResult r = runRootScript("eureka_ota_restore.sh", readAssetText("ota_restore.sh"), 60000);
             for (String line : r.out.split("\\r?\\n")) emitLog(line);
-            if (r.out.contains("__HX_OTA_OK__=1")) emitTweak("ota", "off", "OTA updates restored: updater URLs cleared, preferences reset, NuxOtaIntentService enabled.");
-            else emitTweak("ota", "error", "OTA restore failed: " + r.out.trim());
+            if (r.out.contains("__HX_OTA_OK__=1")) {
+                checkOtaBlock();
+            } else {
+                emitTweak("ota", "error", "OTA restore failed: " + r.out.trim());
+            }
         } catch (Exception e) {
             emitTweak("ota", "error", "OTA restore error: " + e.getMessage());
         }
