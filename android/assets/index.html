@@ -114,7 +114,7 @@
     </nav>
     <div class="side-foot">
       <div class="dev-dot" id="sideDevice">● No device info</div>
-      <div class="ver">v1.4.1</div>
+      <div class="ver">v1.4.2</div>
     </div>
   </aside>
 
@@ -206,9 +206,16 @@
 
     <section class="page" id="page-about">
       <div class="card about-card">
+        <h3>Root tools</h3>
+        <div class="btn-row" style="margin:0;">
+          <button class="btn small" id="downloadSingularityBtn">Singularity — Download APK</button>
+          <button class="btn small" id="downloadHorizonxBtn">HorizonX (PC REQUIRED) — Download ZIP</button>
+        </div>
+      </div>
+      <div class="card about-card">
         <h3>Credits</h3>
         <ul>
-          <li>Payload / exploit / original host flow: <b>HorizonX-PC</b> by Jamman101213 — <a href="https://github.com/Jamman101213/HorizonX-PC">github.com/Jamman101213/HorizonX-PC</a></li>
+          <li>Payload / exploit / original host flow: <b>HorizonX-PC</b> (PC REQUIRED) by Jamman101213 — <a href="https://github.com/Jamman101213/HorizonX-PC">github.com/Jamman101213/HorizonX-PC</a></li>
           <li>Repository: <a href="https://github.com/renumeration/EureKa.root">github.com/renumeration/EureKa.root</a></li>
           <li>Bundled arm64 <b>adb</b> binary: adb-for-arm64 by ShingWong08 (AOSP adb 37.0.1, built with the Android NDK). Licences in the repo under android/third_party/adb.</li>
           <li>Magisk-based payloads: see CREDITS.md in the repository.</li>
@@ -498,6 +505,12 @@
     if (typeof Android === 'undefined') return;
     $('updateStatus').textContent = 'Checking GitHub for updates…';
     Android.checkUpdates();
+  });
+  $('downloadSingularityBtn').addEventListener('click', () => {
+    if (typeof Android !== 'undefined') Android.openUrl('https://github.com/Lumince/singularity/releases/latest/download/Singularity.apk');
+  });
+  $('downloadHorizonxBtn').addEventListener('click', () => {
+    if (typeof Android !== 'undefined') Android.openUrl('https://github.com/Jamman101213/HorizonX-PC/releases/download/1.0.1/HorizonX-V1.0.1.zip');
   });
   $('updateDownloadBtn').addEventListener('click', () => {
     if (typeof Android === 'undefined' || !S.update) return;
