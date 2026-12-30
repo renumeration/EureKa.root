@@ -2,8 +2,12 @@ package com.eureka.root;
 
 import android.app.Activity;
 import android.app.DownloadManager;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
+import android.content.pm.ResolveInfo;
+import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -66,6 +70,11 @@ public class MainActivity extends Activity {
     private File unrootCleanupLocal;
     private File unrootProbeLocal;
     private File otaGuardLocal;
+    private volatile boolean awaitingInstallPermission = false;
+    private volatile String pendingInstallUri = "";
+    private volatile String pendingInstallVersion = "";
+    private volatile String pendingInstallUrl = "";
+    private volatile boolean installerPromptOpen = false;
 
     private static final class Profile {
         String key = "";
@@ -155,6 +164,21 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (awaitingInstallPermission && !pendingInstallUri.isEmpty()) {
+            if (getPackageManager().canRequestPackageInstalls()) {
+                awaitingInstallPermission = false;
+                String uri = pendingInstallUri;
+                String version = pendingInstallVersion;
+                String url = pendingInstallUrl;
+                ui.postDelayed(() -> launchUpdateInstaller(Uri.parse(uri), version, url), 350);
+            } else {
+                emitUpdate("permission", "Install permission is still off. Enable 'Install unknown apps' for EureKA.root, then come back.", currentVersion(), pendingInstallVersion, pendingInstallUrl, "", "");
+            }
+        }
+        if (installerPromptOpen) {
+            installerPromptOpen = false;
+            emitUpdate("retry", "Update prompt closed. Tap Install update to try again.", currentVersion(), pendingInstallVersion, pendingInstallUrl, "", "");
+        }
         if (web != null) {
             ui.postDelayed(() -> {
                 Profile p = profile();
@@ -684,6 +708,17 @@ public class MainActivity extends Activity {
     }
 
     private void doDownloadUpdate(String url, String version) {
+        if (awaitingInstallPermission && !pendingInstallUri.isEmpty()) {
+            emitUpdate("permission", "Allow EureKA.root to install apps, then return — the update prompt will open.", currentVersion(), pendingInstallVersion, pendingInstallUrl, "", "");
+            openInstallPermissionSettings();
+            return;
+        }
+        String targetVersion = version == null ? "" : version;
+        if (!pendingInstallUri.isEmpty() && targetVersion.equals(pendingInstallVersion)) {
+            launchUpdateInstaller(Uri.parse(pendingInstallUri), pendingInstallVersion, pendingInstallUrl);
+            return;
+        }
+        pendingInstallUri = "";
         emitLog("Downloading update " + version + " from GitHub...");
         try {
             DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
@@ -695,13 +730,104 @@ public class MainActivity extends Activity {
             req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
             req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "EureKa.root-" + safeVer + ".apk");
             long id = dm.enqueue(req);
-            emitLog("Download started (ID " + id + "). Install from the notification or Downloads/EureKa.root-" + safeVer + ".apk");
-            emitUpdate("downloading", "Download started. Check the notification / Downloads to install.", currentVersion(), version, url, "", "");
+            emitLog("Download started (ID " + id + "). The Android update prompt opens when it finishes.");
+            emitUpdate("downloading", "Downloading update — the Android installer will open automatically.", currentVersion(), version, url, "", "");
+            Thread watcher = new Thread(() -> awaitUpdateAndLaunchInstaller(id, version, url), "eureka-update-installer");
+            watcher.setDaemon(true);
+            watcher.start();
         } catch (Exception e) {
             emitLog("DownloadManager failed: " + e + "; opening release page in browser.");
             doOpenUrl(url);
             emitUpdate("error", "Download could not start automatically; opened in browser instead.", currentVersion(), version, url, "", "");
         }
+    }
+
+    private void awaitUpdateAndLaunchInstaller(long downloadId, String version, String url) {
+        DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
+        long deadline = System.currentTimeMillis() + 20L * 60L * 1000L;
+        while (System.currentTimeMillis() < deadline) {
+            Cursor c = null;
+            try {
+                c = dm.query(new DownloadManager.Query().setFilterById(downloadId));
+                if (c != null && c.moveToFirst()) {
+                    int status = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS));
+                    if (status == DownloadManager.STATUS_SUCCESSFUL) {
+                        Uri uri = dm.getUriForDownloadedFile(downloadId);
+                        if (uri == null) {
+                            emitUpdate("error", "Update downloaded, but the installer could not open it. Check Downloads.", currentVersion(), version, url, "", "");
+                            return;
+                        }
+                        pendingInstallVersion = version == null ? "" : version;
+                        pendingInstallUrl = url == null ? "" : url;
+                        pendingInstallUri = uri.toString();
+                        if (!getPackageManager().canRequestPackageInstalls()) {
+                            awaitingInstallPermission = true;
+                            emitLog("Install permission needed; opening Android settings.");
+                            emitUpdate("permission", "Allow EureKA.root to install apps, then return — the update prompt will open.", currentVersion(), version, url, "", "");
+                            openInstallPermissionSettings();
+                            return;
+                        }
+                        launchUpdateInstaller(uri, version, url);
+                        return;
+                    }
+                    if (status == DownloadManager.STATUS_FAILED) {
+                        int reason = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON));
+                        emitUpdate("error", "Update download failed (reason " + reason + "). Tap Install update to retry.", currentVersion(), version, url, "", "");
+                        return;
+                    }
+                }
+            } catch (Exception e) {
+                emitLog("Update watcher error: " + e);
+            } finally {
+                if (c != null) c.close();
+            }
+            try {
+                Thread.sleep(700L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
+        emitUpdate("error", "Update download timed out. Check Downloads or tap Install update to retry.", currentVersion(), version, url, "", "");
+    }
+
+    private void openInstallPermissionSettings() {
+        ui.post(() -> {
+            try {
+                Intent i = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName()));
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+            } catch (Exception e) {
+                try {
+                    Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName()));
+                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(i);
+                } catch (Exception e2) {
+                    emitLog("Could not open install permission settings: " + e2);
+                    emitUpdate("error", "Enable 'Install unknown apps' for EureKA.root in Android Settings, then tap Install update again.", currentVersion(), pendingInstallVersion, pendingInstallUrl, "", "");
+                }
+            }
+        });
+    }
+
+    private void launchUpdateInstaller(Uri apkUri, String version, String url) {
+        awaitingInstallPermission = false;
+        installerPromptOpen = true;
+        ui.post(() -> {
+            try {
+                Intent i = new Intent(Intent.ACTION_VIEW);
+                i.setDataAndType(apkUri, "application/vnd.android.package-archive");
+                i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+                emitLog("Android update prompt opened for EureKA.root " + version + ".");
+                emitUpdate("installing", "Android update prompt opened — confirm to update EureKA.root.", currentVersion(), version, url, "", "");
+            } catch (Exception e) {
+                installerPromptOpen = false;
+                emitLog("Android installer could not open: " + e);
+                emitUpdate("error", "Android installer could not open. Opening the release page instead.", currentVersion(), version, url, "", "");
+                doOpenUrl(url);
+            }
+        });
     }
 
     private void doOpenUrl(String url) {
@@ -715,6 +841,57 @@ public class MainActivity extends Activity {
                 emitLog("Could not open URL: " + e);
             }
         });
+    }
+
+    private boolean tryOpenSettingsIntent(Intent intent, String settingsPackage, String disabledActivity) {
+        try {
+            ResolveInfo ri = getPackageManager().resolveActivity(intent, 0);
+            ActivityInfo ai = ri == null ? null : ri.activityInfo;
+            if (ai == null || !settingsPackage.equals(ai.packageName) || !ai.exported || disabledActivity.equals(ai.name)) return false;
+            startActivity(intent);
+            return true;
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    private void openWirelessDebuggingSettings() {
+        final String SETTINGS = "com.android.settings";
+        final String DISABLED = "com.android.settings.development.DevelopmentSettingsDisabledActivity";
+        final int FLAGS = Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP;
+
+        Bundle args = new Bundle();
+        args.putString(":settings:fragment_args_key", "toggle_adb_wireless");
+        Intent highlight = new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
+                .setPackage(SETTINGS)
+                .putExtra(":settings:show_fragment_args", args)
+                .addFlags(FLAGS);
+        if (tryOpenSettingsIntent(highlight, SETTINGS, DISABLED)) {
+            emitLog("Opened Android Settings at the Wireless debugging entry.");
+            return;
+        }
+
+        Intent tile = new Intent("android.service.quicksettings.action.QS_TILE_PREFERENCES")
+                .setPackage(SETTINGS)
+                .putExtra(Intent.EXTRA_COMPONENT_NAME,
+                        new ComponentName(SETTINGS, SETTINGS + ".development.qstile.DevelopmentTiles$WirelessDebugging"))
+                .addFlags(FLAGS);
+        if (tryOpenSettingsIntent(tile, SETTINGS, DISABLED)) {
+            emitLog("Opened Android Settings at Wireless debugging.");
+            return;
+        }
+
+        try {
+            startActivity(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS).addFlags(FLAGS));
+            emitLog("Opened Developer options. Select Wireless debugging.");
+        } catch (Exception e) {
+            try {
+                startActivity(new Intent(Settings.ACTION_SETTINGS).addFlags(FLAGS));
+                emitLog("Opened Android Settings. Go to System -> Developer options -> Wireless debugging.");
+            } catch (Exception e2) {
+                emitLog("Could not open Android Settings: " + e2);
+            }
+        }
     }
 
     private void emitTweak(String type, String state, String text) {
@@ -1086,17 +1263,12 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void openWirelessSettings() {
-            ui.post(() -> {
-                try {
-                    startActivity(new Intent("android.settings.APPLICATION_DEVELOPMENT_SETTINGS"));
-                } catch (Exception e) {
-                    try {
-                        startActivity(new Intent(Settings.ACTION_SETTINGS));
-                    } catch (Exception e2) {
-                        emitLog("Could not open settings: " + e2);
-                    }
-                }
-            });
+            ui.post(MainActivity.this::openWirelessDebuggingSettings);
+        }
+
+        @JavascriptInterface
+        public void openWirelessDebugging() {
+            ui.post(MainActivity.this::openWirelessDebuggingSettings);
         }
 
         @JavascriptInterface

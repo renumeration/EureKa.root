@@ -7,7 +7,7 @@ Android APK for rooting Meta Quest 3 / Quest 3S with the **Cranberry** runtime-r
 - One-tap **ROOT HEADSET** — runs the KASLR probe, `wq7x_run`, runtime Magisk session and verification.
 - **Console** tab with live root output and a shell command box.
 - **Tweaks** tab: LED colours, live **Unroot**, **Reboot**, root check, **Domain Blocker** (Singularity hosts categories + custom domains, bind-mounted over `/system/etc/hosts`) and **OTA Update Blocker** (disables the updater and NUX OTA packages, redirects OTA URLs, turns update preferences off, restricts background access, cancels `update_engine` activity and arms a live guard).
-- Live **GitHub update checker** with one-tap APK download.
+- Live **GitHub update checker** with one-tap download and automatic Android update prompt.
 - Auto-wakes the headset display when the root chain finishes.
 
 ## Download
@@ -28,7 +28,7 @@ or copy the APK to the headset and open it with the package installer.
 
 1. Enable **Wireless debugging** in the headset's Developer settings.
 2. Open **EureKa.root** on the headset. Payload downloads automatically from GitHub.
-3. Tap **Connect** and enter the pairing port, pairing code and connect port → **Pair + connect**.
+3. Tap **Connect** — Android Settings opens at **Wireless debugging**. Enable it, pair with a code, then enter the pairing port, pairing code and connect port → **Pair + connect**.
 4. Tap **ROOT HEADSET**. The display sleeps during the race and wakes when the chain finishes.
 5. After root, try the **Tweaks** tab.
 

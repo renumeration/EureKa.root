@@ -12,6 +12,7 @@ Standalone Android app (APK) that turns a Meta Quest 3 / Quest 3S into the host 
 - **v1.2:** live GitHub update checker. On launch (and from About → Check for updates) the app queries the latest release. If a newer version is published it shows a prompt and downloads the APK straight from GitHub into Downloads via Android DownloadManager. If there is no newer release it simply reports up to date.
 - **v1.3:** Domain Blocker (bind-mounted hosts file with Singularity's telemetry/social/auth/store/media/misc categories + custom domains) and OTA Update Blocker (updater URL redirects, defer/app-update/shutdown preferences, NuxOtaIntentService toggle).
 - **v1.4:** OTA hardening. Disables `com.oculus.updater` and `com.oculus.nux.ota`, redirects updater URLs, sets `ota_disable_automatic_update`, turns defer/app-update/shutdown preferences off, restricts both packages in the background, cancels in-progress/pending `update_engine` work and runs a live guard that cancels new attempts. Adds an Update / OTA domain category (selected by default).
+- **v1.5:** One-tap update install. When a newer release is found, the app asks "Do you want to update EureKA.root?"; **Install update** downloads the APK and automatically opens the Android package-installer prompt for the update (no manual trip to Downloads). If Android has not granted install permission, the app opens the unknown-apps permission screen and resumes the installer on return. Tapping **Connect** while disconnected now opens stock Android Settings at the **Wireless debugging** entry automatically (Developer options → Wireless debugging; Developer Mode required).
 
 ## Requirements
 
@@ -30,6 +31,7 @@ Standalone Android app (APK) that turns a Meta Quest 3 / Quest 3S into the host 
 2. Open **EureKa.root** on the headset.
 3. The app automatically downloads the payload from GitHub.
 4. Tap **Connect** top-right:
+   - Android Settings opens at **Wireless debugging** automatically (you can also reopen it with **Open Wireless debugging**).
    - In the headset: **Settings → Developer → Wireless debugging → Pair device with pairing code**.
    - Enter the **pairing port**, **6-digit code**, and the main **Wireless debugging connect port**.
    - Tap **Pair + connect**. On later runs only the current connect port is needed.

@@ -232,10 +232,10 @@
 <div class="modal-back" id="connectModal">
   <div class="modal">
     <h2>Connect headset</h2>
-    <p>EureKa.root talks to the headset's own ADB over <b>127.0.0.1</b>. Turn on <b>Wireless debugging</b> in the headset's Developer settings first.</p>
+    <p>EureKa.root talks to the headset's own ADB over <b>127.0.0.1</b>. Tap <b>Connect</b> and the app opens Android Settings at <b>Wireless debugging</b>.</p>
     <div class="part">
       <h3>First-time pairing</h3>
-      <p>On the headset open <b>Wireless debugging</b> → <b>Pair device with pairing code</b>. Enter the pairing port and 6-digit code below, plus the main Wireless debugging port.</p>
+      <p>In Android Settings turn on <b>Wireless debugging</b>, open <b>Pair device with pairing code</b>, then come back here with the pairing port, 6-digit code and main Wireless debugging port.</p>
       <div class="row">
         <div class="field"><label>Pairing port</label><input id="pairPort" inputmode="numeric" placeholder="e.g. 41235"></div>
         <div class="field"><label>Pairing code</label><input id="pairCode" inputmode="numeric" placeholder="6 digits"></div>
@@ -250,7 +250,7 @@
       <h3>Already paired / second time</h3>
       <p>Ports change when Wireless debugging is turned off. Enter the current <b>connect port</b> above and press Connect only.</p>
       <div class="modal-actions">
-        <button class="btn small" id="openSettingsBtn">Open headset settings</button>
+        <button class="btn small" id="openSettingsBtn">Open Wireless debugging</button>
       </div>
     </div>
     <div class="modal-status" id="modalStatus">Not connected.</div>
@@ -272,11 +272,11 @@
 </div>
 <div class="modal-back" id="updateModal">
   <div class="modal small">
-    <h2 id="updateTitle">Update available</h2>
+    <h2 id="updateTitle">Do you want to update EureKA.root?</h2>
     <p id="updateText"></p>
     <pre id="updateNotes" style="white-space:pre-wrap; color:var(--muted); font-size:11.5px; max-height:160px; overflow:auto; background:var(--card); padding:10px; border-radius:6px; display:none; margin:0 0 12px;"></pre>
     <div class="modal-actions">
-      <button class="btn small" id="updateDownloadBtn">Download APK</button>
+      <button class="btn small" id="updateDownloadBtn">Install update</button>
       <button class="btn small" id="updateOpenBtn">Release page</button>
       <button class="btn small" id="updateLaterBtn">Later</button>
     </div>
@@ -432,8 +432,10 @@
       if (us) us.textContent = ev.text || '';
       if (ev.state === 'available'){
         S.update = ev;
-        $('updateTitle').textContent = 'Update available — ' + ev.latest;
-        $('updateText').textContent = 'You are on v' + ev.current + '. GitHub has ' + ev.latest + '. Download the APK straight from GitHub?';
+        $('updateTitle').textContent = 'Do you want to update EureKA.root?';
+        $('updateText').textContent = 'You are on v' + ev.current + '. Version ' + ev.latest + ' is available. Tap Install update and the Android update prompt will open automatically.';
+        $('updateDownloadBtn').disabled = false;
+        $('updateDownloadBtn').textContent = 'Install update';
         const notesEl = $('updateNotes');
         if (ev.notes){ notesEl.textContent = ev.notes; notesEl.style.display = 'block'; }
         else { notesEl.style.display = 'none'; }
@@ -445,10 +447,29 @@
         toast('Up to date — v' + ev.current);
         $('updateModal').classList.remove('open');
       } else if (ev.state === 'downloading'){
-        $('updateModalStatus').textContent = ev.text || 'Download started.';
-        toast('Update download started');
+        $('updateDownloadBtn').disabled = true;
+        $('updateDownloadBtn').textContent = 'Downloading…';
+        $('updateModalStatus').textContent = ev.text || 'Downloading update — the Android installer will open automatically.';
+        toast('Downloading update…');
+      } else if (ev.state === 'installing'){
+        $('updateDownloadBtn').disabled = true;
+        $('updateDownloadBtn').textContent = 'Installing…';
+        $('updateModalStatus').textContent = ev.text || 'Android update prompt opened — confirm to update EureKA.root.';
+        toast('Update prompt opened');
+      } else if (ev.state === 'permission'){
+        $('updateDownloadBtn').disabled = false;
+        $('updateDownloadBtn').textContent = 'Install update';
+        $('updateModalStatus').textContent = ev.text || "Allow EureKA.root to install apps, then return.";
+        toast("Allow installs for EureKA.root");
+      } else if (ev.state === 'retry'){
+        $('updateDownloadBtn').disabled = false;
+        $('updateDownloadBtn').textContent = 'Install update';
+        $('updateModalStatus').textContent = ev.text || 'Update prompt closed. Tap Install update to try again.';
+        toast('Update prompt closed');
       } else if (ev.state === 'error'){
         $('updateModalStatus').textContent = ev.text || 'Update check failed.';
+        $('updateDownloadBtn').disabled = false;
+        $('updateDownloadBtn').textContent = 'Install update';
       }
     }
     else if (ev.type === 'domain' || ev.type === 'ota'){
@@ -463,7 +484,14 @@
     renderRoot();
   };
 
-  $('connectBtn').addEventListener('click', () => { $('connectModal').classList.add('open'); renderAdb(); });
+  $('connectBtn').addEventListener('click', () => {
+    $('connectModal').classList.add('open');
+    renderAdb();
+    if (S.adb !== 'connected'){
+      $('modalStatus').textContent = 'Opening Android Settings → Developer options → Wireless debugging…';
+      try { Android.openWirelessSettings(); } catch(e) { setModalStatus('Could not open Android Settings.'); }
+    }
+  });
   $('closeModalBtn').addEventListener('click', () => $('connectModal').classList.remove('open'));
   $('connectModal').addEventListener('click', e => { if (e.target === $('connectModal')) $('connectModal').classList.remove('open'); });
   $('pairBtn').addEventListener('click', () => {
@@ -476,7 +504,7 @@
     if (!cp){ setModalStatus('Enter the connect port.'); return; }
     setModalStatus('Connecting…'); Android.connectOnly(cp);
   });
-  $('openSettingsBtn').addEventListener('click', () => { try { Android.openWirelessSettings(); } catch(e) { setModalStatus('Could not open settings.'); } });
+  $('openSettingsBtn').addEventListener('click', () => { try { Android.openWirelessDebugging(); } catch(e) { setModalStatus('Could not open Android Settings.'); } });
   $('rootBtn').addEventListener('click', () => { if (typeof Android === 'undefined') return; setMsg('Starting…','accent'); Android.rootStart(); });
   $('refreshBtn').addEventListener('click', () => { if (typeof Android === 'undefined') return; try { const d = JSON.parse(Android.getDeviceInfo()); S.device = d; renderDevice(); Android.refreshRoot(); } catch(e){} });
   $('payloadBtn').addEventListener('click', () => { if (typeof Android === 'undefined') return; setMsg('Downloading payload…','accent'); Android.downloadPayload(); });
@@ -514,7 +542,9 @@
   });
   $('updateDownloadBtn').addEventListener('click', () => {
     if (typeof Android === 'undefined' || !S.update) return;
-    $('updateModalStatus').textContent = 'Starting download…';
+    $('updateDownloadBtn').disabled = true;
+    $('updateDownloadBtn').textContent = 'Downloading…';
+    $('updateModalStatus').textContent = 'Downloading update — the Android installer will open automatically.';
     Android.downloadUpdate(S.update.url, S.update.latest);
   });
   $('updateOpenBtn').addEventListener('click', () => {
