@@ -35,7 +35,6 @@
   .main{flex:1; min-width:0; padding:26px 30px; overflow:auto; position:relative; z-index:1;}
   .topbar{display:flex; align-items:flex-start; justify-content:space-between; gap:16px; margin-bottom:18px;}
   h1{font-size:30px; margin:0; font-weight:800; letter-spacing:-0.3px;}
-  .sub{color:var(--muted); font-size:13px; margin-top:5px; max-width:760px; line-height:1.45;}
   .connect-btn{background:var(--accent); color:#fff; border:0; border-radius:8px; padding:11px 22px; font-size:14px; font-weight:700; cursor:pointer; white-space:nowrap; margin-top:2px;}
   .connect-btn.connected{background:var(--green);}
   .page{display:none;}
@@ -57,7 +56,6 @@
   .btn.small{height:38px; padding:0 14px; font-size:12px;}
   .msg{font-size:13px; color:var(--muted); margin:8px 0 6px; line-height:1.5; min-height:20px;}
   .msg.green{color:var(--green);} .msg.amber{color:var(--amber);} .msg.red{color:var(--red);} .msg.accent{color:var(--accent);}
-  .note{font-size:11.5px; color:#63667a; line-height:1.55; margin:6px 0;}
   .progress{height:5px; background:#22242f; border-radius:3px; overflow:hidden; margin:8px 0 4px; display:none;}
   .progress > div{height:100%; width:0%; background:var(--accent); transition:width .2s;}
   .console{background:var(--input); border-radius:8px; padding:14px 16px; font-family:"Roboto Mono",Consolas,monospace; font-size:12.5px; line-height:1.5; color:#d7dae6; height:calc(100vh - 220px); min-height:240px; overflow:auto; white-space:pre-wrap; word-break:break-word; margin-top:12px;}
@@ -77,7 +75,6 @@
   .console-toolbar{display:flex; align-items:center; gap:10px; margin-bottom:2px;}
   .console-state{font-size:12px; font-weight:700; color:var(--muted); margin-left:auto;}
   .about-card h3{margin:0 0 8px; font-size:16px;}
-  .about-card p{color:var(--muted); font-size:13px; line-height:1.6; margin:0 0 10px;}
   .about-card a{color:var(--accent);}
   .about-card ul{color:var(--muted); font-size:13px; line-height:1.7; padding-left:20px; margin:6px 0 12px;}
   .modal-back{position:fixed; inset:0; background:rgba(0,0,0,.65); display:none; align-items:center; justify-content:center; z-index:50; padding:20px;}
@@ -117,7 +114,7 @@
     </nav>
     <div class="side-foot">
       <div class="dev-dot" id="sideDevice">● No device info</div>
-      <div class="ver">v1.4 · standalone APK</div>
+      <div class="ver">v1.4.1</div>
     </div>
   </aside>
 
@@ -125,7 +122,6 @@
     <div class="topbar">
       <div>
         <h1 id="pageTitle">Dashboard</h1>
-        <div class="sub" id="pageSub">Runtime root for Meta Quest 3 / 3S. Built on the HorizonX Cranberry payload.</div>
       </div>
       <button class="connect-btn" id="connectBtn">Connect</button>
     </div>
@@ -146,8 +142,6 @@
       </div>
       <div class="progress" id="payloadProgress"><div id="payloadBar"></div></div>
       <div class="msg" id="rootMsg">Connect wireless ADB first, then press ROOT HEADSET.</div>
-      <div class="note">Supported: Quest 3 (eureka) build 53145330044500520 · Quest 3S (panther) build 4183210031400610 · kernel 5.10.252-ge3ce31dc3774.</div>
-      <div class="note">The exploit runs through the headset's own wireless ADB (127.0.0.1). Wrong build/kernel is refused before anything is stored. One exploit attempt per boot — reboot to retry after a miss.</div>
     </section>
 
     <section class="page" id="page-console">
@@ -166,7 +160,6 @@
     <section class="page" id="page-tweaks">
       <div class="card about-card">
         <h3>Headset LED</h3>
-        <p>Set the Quest status LED over ADB. Works best when the headset is connected and unlocked.</p>
         <div class="pill-row">
           <button class="pill" data-led="139,92,246">Purple</button>
           <button class="pill" data-led="0,220,255">Cyan</button>
@@ -179,10 +172,9 @@
       </div>
       <div class="card about-card">
         <h3>Domain Blocker</h3>
-        <p>Blocks Meta telemetry/tracking domains by bind-mounting a hosts file over <code>/system/etc/hosts</code>. Categories are taken from Singularity's hosts list; <b>Update / OTA</b> is selected by default. Requires root. Blocking Auth/Store/Media categories can break login, Store or media features.</p>
         <div id="domainCats"></div>
         <div class="field" style="margin-top:10px;">
-          <label>Custom domains (one per line, or comma separated)</label>
+          <label>Custom domains</label>
           <textarea id="customDomains" rows="2" spellcheck="false" placeholder="example.com, telemetry.example.net"></textarea>
         </div>
         <div class="btn-row">
@@ -194,7 +186,6 @@
       </div>
       <div class="card about-card">
         <h3>OTA Update Blocker</h3>
-        <p>Full anti-update lock: disables the <code>com.oculus.updater</code> and <code>com.oculus.nux.ota</code> packages, redirects OTA URLs to 127.0.0.1, turns off auto/shutdown updates, restricts both packages in the background, cancels current <code>update_engine</code> work and arms a live guard that cancels new update attempts. Requires root. Package and settings blocks persist across reboots; the live guard does not, so reapply after a reboot to rearm it. Pair with the Update / OTA domain category.</p>
         <div class="btn-row">
           <button class="btn small" id="otaApplyBtn">Block updates</button>
           <button class="btn small" id="otaRestoreBtn">Restore updates</button>
@@ -204,36 +195,28 @@
       </div>
       <div class="card about-card">
         <h3>Maintenance</h3>
-        <p>Live unroot removes the runtime root without rebooting. Reboot is useful after a failed exploit attempt or a clean unroot; the one-attempt-per-boot record is stored on the device.</p>
         <div class="btn-row">
           <button class="btn danger" id="unrootBtnTweaks">Unroot headset</button>
           <button class="btn" id="rebootBtn">Reboot headset</button>
           <button class="btn" id="checkRootBtn">Check root state</button>
         </div>
-        <div class="msg" id="tweaksMsg">Ready.</div>
+        <div class="msg" id="tweaksMsg"></div>
       </div>
     </section>
 
     <section class="page" id="page-about">
       <div class="card about-card">
-        <h3>EureKa.root for Android</h3>
-        <p>An independent mobile UI for the <b>Cranberry</b> runtime root payload for Meta Quest 3 and Quest 3S. The app downloads the payload from this project's GitHub repository and stages it through the headset's own wireless ADB connection. <b>v1.4</b> strengthens the OTA Update Blocker with package-level updater disabling, background restrictions, update_engine cancellation and a live anti-update guard.</p>
-        <h3>Credits &amp; provenance</h3>
+        <h3>Credits</h3>
         <ul>
           <li>Payload / exploit / original host flow: <b>HorizonX-PC</b> by Jamman101213 — <a href="https://github.com/Jamman101213/HorizonX-PC">github.com/Jamman101213/HorizonX-PC</a></li>
           <li>Repository: <a href="https://github.com/renumeration/EureKa.root">github.com/renumeration/EureKa.root</a></li>
           <li>Bundled arm64 <b>adb</b> binary: adb-for-arm64 by ShingWong08 (AOSP adb 37.0.1, built with the Android NDK). Licences in the repo under android/third_party/adb.</li>
           <li>Magisk-based payloads: see CREDITS.md in the repository.</li>
         </ul>
-        <p>EureKa.root is only the UI/app wrapper. Do not present the exploit as original work.</p>
-        <h3>How it works</h3>
-        <p>1. Enable Wireless debugging on the headset and pair this app using the pairing port + code. 2. Connect using the connect port. 3. The app downloads the Cranberry payload from GitHub and pushes it to <code>/data/local/tmp</code>. 4. ROOT launches the same KASLR leak + exploit + runtime Magisk session that the PC tool uses.</p>
-        <h3>Updates</h3>
-        <p>The app checks <code>renumeration/EureKa.root</code> releases on launch. If a newer release exists it offers to download the APK straight from GitHub. You can also check manually:</p>
         <div class="btn-row" style="margin:10px 0 4px;">
           <button class="btn small" id="checkUpdatesBtn">Check for updates</button>
         </div>
-        <div class="modal-status" id="updateStatus">Update check runs on launch.</div>
+        <div class="modal-status" id="updateStatus"></div>
       </div>
     </section>
   </main>
@@ -299,13 +282,12 @@
 (function(){
   const S = { device:null, adb:'disconnected', payload:'checking', root:'unchecked', selinux:'', rootRunning:false, logs:[], update:null };
   const $ = id => document.getElementById(id);
-  const pages = { dashboard:['Dashboard','Runtime root for Meta Quest 3 / 3S. Built on the HorizonX Cranberry payload.'], console:['Console','Live output from the on-device Cranberry root chain, plus a shell.'], tweaks:['Tweaks','LED colours, live unroot, reboot and quick root checks.'], about:['About','Credits, provenance and how the app works.'] };
+  const pages = { dashboard:'Dashboard', console:'Console', tweaks:'Tweaks', about:'About' };
 
   function setPage(name){
     document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.page === name));
     document.querySelectorAll('.page').forEach(p => p.classList.toggle('active', p.id === 'page-' + name));
-    $('pageTitle').textContent = pages[name][0];
-    $('pageSub').textContent = pages[name][1];
+    $('pageTitle').textContent = pages[name];
     if (name === 'tweaks' && typeof Android !== 'undefined') {
       try { Android.checkDomainBlock(); Android.checkOtaBlock(); } catch(e) {}
     }
@@ -493,11 +475,11 @@
   $('payloadBtn').addEventListener('click', () => { if (typeof Android === 'undefined') return; setMsg('Downloading payload…','accent'); Android.downloadPayload(); });
   function doUnroot(){
     if (typeof Android === 'undefined') return;
-    showConfirm('Unroot headset?', 'Live unroot removes runtime root without rebooting: stops guard/daemons, unmounts mirrors, deletes /data/adb and runtime files/apps, sets SELinux Enforcing and removes su/au. /data/local/tmp and com.lumi.singularity are left alone. Root must be re-applied afterward.', () => { setMsg('Unrooting…','accent'); Android.unrootStart(); });
+    showConfirm('Unroot headset?', 'Removes runtime root without rebooting. Root must be re-applied afterward.', () => { setMsg('Unrooting…','accent'); Android.unrootStart(); });
   }
   $('unrootBtn').addEventListener('click', doUnroot);
   $('unrootBtnTweaks').addEventListener('click', doUnroot);
-  $('rebootBtn').addEventListener('click', () => { if (typeof Android === 'undefined') return; showConfirm('Reboot headset?', 'The headset will reboot. ADB will disconnect until you reconnect Wireless debugging.', () => { toast('Rebooting headset…'); Android.rebootHeadset(); }); });
+  $('rebootBtn').addEventListener('click', () => { if (typeof Android === 'undefined') return; showConfirm('Reboot headset?', 'ADB will disconnect until you reconnect Wireless debugging.', () => { toast('Rebooting headset…'); Android.rebootHeadset(); }); });
   $('checkRootBtn').addEventListener('click', () => { if (typeof Android === 'undefined') return; $('tweaksMsg').textContent = 'Checking root state…'; Android.refreshRoot(); });
   document.querySelectorAll('[data-led]').forEach(b => b.addEventListener('click', () => {
     if (typeof Android === 'undefined') return;
@@ -558,16 +540,16 @@
   });
   $('domainOffBtn').addEventListener('click', () => {
     if (typeof Android === 'undefined') return;
-    showConfirm('Turn off Domain Blocker?', 'This unmounts the EureKa.root hosts file from /system/etc/hosts and removes /data/adb/eureka/hosts.', () => Android.disableDomainBlock());
+    showConfirm('Turn off Domain Blocker?', 'Unmount and remove the EureKa.root hosts file.', () => Android.disableDomainBlock());
   });
   $('domainRefreshBtn').addEventListener('click', () => { if (typeof Android !== 'undefined') Android.checkDomainBlock(); });
   $('otaApplyBtn').addEventListener('click', () => {
     if (typeof Android === 'undefined') return;
-    showConfirm('Block OTA updates?', 'Disables com.oculus.updater and com.oculus.nux.ota, redirects OTA URLs to 127.0.0.1, turns update preferences off, restricts background access, cancels current update_engine work and arms a live guard. Requires root. If an update is already pending, apply before rebooting. Restore from this page when you want updates again.', () => Android.applyOtaBlock());
+    showConfirm('Block OTA updates?', 'Disables the updater packages and update settings. Requires root.', () => Android.applyOtaBlock());
   });
   $('otaRestoreBtn').addEventListener('click', () => {
     if (typeof Android === 'undefined') return;
-    showConfirm('Restore OTA updates?', 'Stops the live guard, re-enables the updater and NUX OTA packages/components, clears the URL and auto-OTA overrides and restores the stock update preferences. Reboot the headset if the updater does not resume by itself.', () => Android.restoreOtaBlock());
+    showConfirm('Restore OTA updates?', 'Re-enables the updater packages and restores update settings.', () => Android.restoreOtaBlock());
   });
   $('otaRefreshBtn').addEventListener('click', () => { if (typeof Android !== 'undefined') Android.checkOtaBlock(); });
   $('clearLogBtn').addEventListener('click', () => { S.logs = []; $('consoleBox').textContent = ''; });
