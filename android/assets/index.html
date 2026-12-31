@@ -123,7 +123,7 @@
     </nav>
     <div class="side-foot">
       <div class="dev-dot" id="sideDevice">● No device info</div>
-      <div class="ver">v1.60.1</div>
+      <div class="ver">v1.60.2</div>
     </div>
   </aside>
 
@@ -182,6 +182,7 @@
       <div class="card about-card">
         <h3>Domain Blocker</h3>
         <div id="domainCats"></div>
+        <div class="msg amber" id="domainRiskHint" style="margin:6px 0 2px;">Heads up: <b>Auth / Account</b> can sign you out of Meta/Facebook services; <b>Store / Entitlements</b> can break the Store, downloads and purchases.</div>
         <div class="field" style="margin-top:10px;">
           <label>Custom domains</label>
           <textarea id="customDomains" rows="2" spellcheck="false" placeholder="example.com, telemetry.example.net"></textarea>
@@ -328,6 +329,11 @@
   const S = { device:null, adb:'disconnected', adbports:null, payload:'checking', root:'unchecked', selinux:'', rootRunning:false, zygisk:'unchecked', frida:'unchecked', logs:[], update:null };
   const $ = id => document.getElementById(id);
   const pages = { dashboard:'Dashboard', console:'Console', tweaks:'Tweaks', about:'About' };
+  const DOMAIN_CAT_WARNINGS = {
+    'Auth / Account': 'sign you out of Meta/Facebook services and prevent you from signing back in',
+    'Store / Entitlements': 'break the Store, downloads, purchases and app entitlements'
+  };
+  let blocklistCategories = [];
 
   function setPage(name){
     document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.page === name));
@@ -668,7 +674,8 @@
       const wrap = $('domainCats');
       if (!wrap) return;
       wrap.innerHTML = '';
-      (data.categories || []).forEach((c, i) => {
+      blocklistCategories = data.categories || [];
+      blocklistCategories.forEach((c, i) => {
         const label = document.createElement('label');
         label.className = 'domain-cat';
         const cb = document.createElement('input');
@@ -683,12 +690,24 @@
   $('domainApplyBtn').addEventListener('click', () => {
     if (typeof Android === 'undefined') return;
     const idx = [];
-    document.querySelectorAll('#domainCats input:checked').forEach(cb => idx.push(cb.value));
+    document.querySelectorAll('#domainCats input:checked').forEach(cb => idx.push(Number(cb.value)));
     const custom = $('customDomains').value;
     if (!idx.length && !custom.trim()) { toast('Pick a category or add a domain'); return; }
-    $('domainMsg').textContent = 'Applying Domain Blocker…';
-    $('domainMsg').className = 'msg accent';
-    Android.applyDomainBlock(idx.join(','), custom);
+    const apply = () => {
+      $('domainMsg').textContent = 'Applying Domain Blocker…';
+      $('domainMsg').className = 'msg accent';
+      Android.applyDomainBlock(idx.join(','), custom);
+    };
+    const risky = idx
+      .map(i => (blocklistCategories[i] || {}).name)
+      .filter(name => DOMAIN_CAT_WARNINGS[name]);
+    if (!risky.length) { apply(); return; }
+    const both = risky.length > 1;
+    const title = both ? 'Block Auth / Account and Store domains?' : 'Block ' + risky[0] + ' domains?';
+    const effects = both
+      ? 'sign you out of Meta/Facebook services, prevent you from signing back in, and break the Store, downloads, purchases and app entitlements'
+      : DOMAIN_CAT_WARNINGS[risky[0]];
+    showConfirm(title, 'Heads up: ' + (both ? 'blocking both can ' : 'this can ') + effects + '. Turn the Domain Blocker off to restore access. Apply anyway?', apply);
   });
   $('domainOffBtn').addEventListener('click', () => {
     if (typeof Android === 'undefined') return;
