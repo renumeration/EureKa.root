@@ -7,6 +7,8 @@ NUXD=0
 GUARD=0
 ROOT=0
 UEC=0
+UPROT=0
+UPXML=0
 
 [ "$(id -u 2>/dev/null)" = "0" ] && ROOT=1
 
@@ -14,6 +16,14 @@ pm list packages 2>/dev/null | grep -qx 'package:com.oculus.updater' && UPI=1
 pm list packages -d --user 0 2>/dev/null | grep -qx 'package:com.oculus.updater' && UPD=1
 pm list packages 2>/dev/null | grep -qx 'package:com.oculus.nux.ota' && NUXI=1
 pm list packages -d --user 0 2>/dev/null | grep -qx 'package:com.oculus.nux.ota' && NUXD=1
+if [ -f /data/local/tmp/eureka_ota_protected ] && grep -qx 'com.oculus.updater' /data/local/tmp/eureka_ota_protected 2>/dev/null; then
+  UPROT=1
+fi
+if grep -q 'name="com\.oculus\.updater".*enabled="[23]"' /data/system/users/0/package-restrictions.xml 2>/dev/null; then
+  UPXML=1
+elif [ -f /data/local/tmp/eureka_ota_pkg_restrict ] && [ "$UPD" = 0 ]; then
+  UPXML=1
+fi
 
 URL=$(settings get global ota_update_server_url 2>/dev/null)
 DL=$(settings get global ota_download_url 2>/dev/null)
@@ -54,6 +64,8 @@ UEC_BIN=/system/bin/update_engine_client
 
 echo "UPI=$UPI"
 echo "UPD=$UPD"
+echo "UPROT=$UPROT"
+echo "UPXML=$UPXML"
 echo "NUXI=$NUXI"
 echo "NUXD=$NUXD"
 echo "GUARD=$GUARD"

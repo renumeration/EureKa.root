@@ -3,10 +3,10 @@
 Android APK for rooting Meta Quest 3 / Quest 3S with the **Cranberry** runtime-root payload.
 
 - Downloads the Cranberry payload from this repository on launch.
-- Connects to the headset's own Wireless debugging ADB on `127.0.0.1`.
+- Connects to the headset's own Wireless debugging ADB on `127.0.0.1`, **auto-detecting the pairing and connect ports** via Android NSD (only the 6-digit code needs entering; manual ports remain available).
 - One-tap **ROOT HEADSET** — runs the KASLR probe, `wq7x_run`, runtime Magisk session and verification.
 - **Console** tab with live root output and a shell command box.
-- **Tweaks** tab: LED colours, live **Unroot**, **Reboot**, root check, **Domain Blocker** (Singularity hosts categories + custom domains, bind-mounted over `/system/etc/hosts`) and **OTA Update Blocker** (disables the updater and NUX OTA packages, redirects OTA URLs, turns update preferences off, restricts background access, cancels `update_engine` activity and arms a live guard).
+- **Tweaks** tab: LED colours, live **Unroot**, **Reboot**, root check, **Domain Blocker** (Singularity hosts categories + custom domains, bind-mounted over `/system/etc/hosts`), **OTA Update Blocker** (disables the updater and NUX OTA packages, redirects OTA URLs, turns update preferences off, restricts background access, cancels `update_engine` activity and arms a live guard; when a build marks `com.oculus.updater` platform-protected, it also applies Singularity's package-restrictions disable for the next boot, while the current layers count as active) and **Zygisk** status with a **Fix Zygisk** button (enables Magisk Zygisk, reinitializes the runtime Magisk daemon without replacing its tmpfs, then restarts the VR framework once to load it).
 - Live **GitHub update checker** with one-tap download and automatic Android update prompt.
 - Auto-wakes the headset display when the root chain finishes.
 
@@ -28,9 +28,9 @@ or copy the APK to the headset and open it with the package installer.
 
 1. Enable **Wireless debugging** in the headset's Developer settings.
 2. Open **EureKa.root** on the headset. Payload downloads automatically from GitHub.
-3. Tap **Connect** — Android Settings opens at **Wireless debugging**. Enable it, pair with a code, then enter the pairing port, pairing code and connect port → **Pair + connect**.
+3. Tap **Connect** — Android Settings opens at **Wireless debugging**. Turn it on, open **Pair device with pairing code**, keep that dialog open and return to EureKa.root. The pairing and connect ports are auto-detected; enter the 6-digit code → **Pair + connect**. On later runs, leave the connect port blank and tap **Connect only** (manual ports still override detection).
 4. Tap **ROOT HEADSET**. The display sleeps during the race and wakes when the chain finishes.
-5. After root, try the **Tweaks** tab.
+5. After root, try the **Tweaks** tab. **Fix Zygisk** closes EureKA.root while the VR framework restarts (~30 s); root stays active.
 
 Supported builds: Quest 3 `eureka` `53145330044500520` · Quest 3S `panther` `4183210031400610` · kernel `5.10.252-ge3ce31dc3774`.
 

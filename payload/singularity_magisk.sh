@@ -42,6 +42,10 @@ STAGE_MARK=/data/local/tmp/.hx_magisk_stage
 # shell for ~30s, so it is opt-in here rather than the default.
 # DEVIATION: default 0. Set SL_RESTART_ZYGOTE=1 for the full live_setup.sh flow.
 RESTART_ZYGOTE=${SL_RESTART_ZYGOTE:-0}
+FIX_MODE=${SL_ZYGISK_FIX:-0}
+if [ "$FIX_MODE" = 1 ]; then
+  RESTART_ZYGOTE=0
+fi
 
 log()  { echo "[hx-magisk] $*"; }
 res()  { echo "$*" >> "$R"; }
@@ -285,6 +289,27 @@ stop_existing_guard() {
     kill "$gpid" 2>/dev/null || true
     sleep 1
     kill -9 "$gpid" 2>/dev/null || true
+  fi
+}
+
+restart_guard_after_fix() {
+  [ "$FIX_MODE" = 1 ] || return 0
+  if [ -f /data/local/tmp/rootbeer_guard.pid ]; then
+    gp=$(cat /data/local/tmp/rootbeer_guard.pid 2>/dev/null | tr -d '\r\n')
+    case "$gp" in
+      ''|*[!0-9]*) ;;
+      *)
+        if kill -0 "$gp" 2>/dev/null && tr '\0' ' ' <"/proc/$gp/cmdline" 2>/dev/null | grep -q 'guard\.sh'; then
+          return 0
+        fi
+        ;;
+    esac
+  fi
+  if [ -f /data/local/tmp/guard.sh ]; then
+    LD_PRELOAD= setsid sh /data/local/tmp/guard.sh "$(( ${RB_GUARD_HOURS:-12} * 3600 ))" </dev/null >/dev/null 2>&1 &
+    log "restarted guard.sh for the live root session"
+  else
+    log "WARNING: guard.sh is missing; re-root the headset to restore the root guard"
   fi
 }
 
@@ -949,6 +974,9 @@ mount | grep -q ' /data ' 2>/dev/null || grep -q ' /data ' /proc/mounts 2>/dev/n
 # Retire any supervisor left by an earlier session before the healthy or
 # repair path touches mounts. session.sh starts a fresh guard afterwards.
 stop_existing_guard
+if [ "$FIX_MODE" = 1 ]; then
+  trap restart_guard_after_fix EXIT INT TERM
+fi
 
 # --- 2. idempotency: already active AND healthy? -----------------------------
 # Do not return just because a process named magiskd exists. A stale daemon
@@ -1078,6 +1106,79 @@ if pgrep -x magiskd >/dev/null 2>&1; then
       log "manager check failed on healthy daemon; running the full repair path"
       healthy=0
     fi
+  fi
+
+  # Zygisk fix: flip the Magisk DB setting and restart only the daemon, using
+  # the SAME live /debug_ramdisk tmpfs and the same magisk64 inode. Replacing
+  # the tmpfs would make the running /system/bin mirror point at the old inode
+  # and break app/ADB su until the guard rebuilt it. This is the same proven
+  # daemon-restart pattern used above for the su-prompt shim, plus the boot
+  # stages after post-fs-data so the zygisk loader is injected and armed.
+  if [ "$healthy" = 1 ] && [ "$FIX_MODE" = 1 ] && pgrep -x magiskd >/dev/null 2>&1; then
+    log "zygisk fix: enabling Zygisk and restarting magiskd (same tmpfs and binaries)"
+    if [ "$(zygisk_state)" = "active" ]; then
+      log "zygisk already active"
+      res "sl_magisk=already_active"
+      res "sl_magisk_zygisk=active"
+      exit 0
+    fi
+    if ! "$MAGISKTMP/magisk64" --sqlite "INSERT OR REPLACE INTO settings(key,value) VALUES('zygisk',1)" >/dev/null 2>&1; then
+      die zygisk_db "could not enable zygisk in Magisk settings"
+    fi
+    for p in $(pgrep -x magiskd); do kill -9 "$p" 2>/dev/null; done
+    sleep 1
+    stage_begin
+    restage_stub_apk
+    chmod 600 "$SECURE_DIR/magisk.db" 2>/dev/null
+    make_debug_ramdisk_private || log "WARNING: could not make $MAGISKTMP private before zygisk repair"
+    repair_system_ext_bin || log "WARNING: /system_ext/bin repair before zygisk repair failed"
+    fresh_worker_tmpfs || log "WARNING: worker tmpfs setup failed before zygisk repair"
+    "$MAGISKTMP/magisk64" --daemon </dev/null >/dev/null 2>&1 &
+    wait_magiskd || die daemon "magiskd did not start for zygisk repair"
+    "$MAGISKTMP/magisk64" --post-fs-data 2>/data/local/tmp/sl_pfd_err
+    repair_system_ext_bin || log "WARNING: /system_ext/bin repair after zygisk post-fs-data failed"
+    cleanup_runtime_mounts
+    sweep_worker_leaks
+    stage_end
+    if ! wait_magiskd; then
+      log "magiskd not running after zygisk post-fs-data; retrying once"
+      sleep 1
+      stage_begin
+      restage_stub_apk
+      fresh_worker_tmpfs || log "WARNING: worker tmpfs setup failed before zygisk retry"
+      "$MAGISKTMP/magisk64" --post-fs-data 2>>/data/local/tmp/sl_pfd_err
+      repair_system_ext_bin || log "WARNING: /system_ext/bin repair after zygisk retry failed"
+      cleanup_runtime_mounts
+      sweep_worker_leaks
+      stage_end
+    fi
+    wait_magiskd || die daemon "magiskd not running after zygisk post-fs-data: $(head -c 200 /data/local/tmp/sl_pfd_err 2>/dev/null)"
+    "$MAGISKTMP/magisk64" --sqlite "INSERT OR REPLACE INTO policies(uid,policy,until,logging,notification) VALUES(2000,2,0,0,0)" >/dev/null 2>&1 || true
+    "$MAGISKTMP/magisk64" --sqlite "INSERT OR REPLACE INTO settings(key,value) VALUES('bootloop',0)" >/dev/null 2>&1 || true
+    "$MAGISKTMP/magisk64" --service 2>/dev/null || log "WARNING: --service returned nonzero"
+    "$MAGISKTMP/magisk64" --boot-complete 2>/dev/null || log "WARNING: --boot-complete returned nonzero"
+    ZYG_LIB=""
+    if [ -e /system/lib64/libzygisk.so ]; then
+      ZYG_LIB=/system/lib64/libzygisk.so
+    elif [ -e /system/lib/libzygisk.so ]; then
+      ZYG_LIB=/system/lib/libzygisk.so
+    fi
+    if [ -z "$ZYG_LIB" ]; then
+      die zygisk_lib "libzygisk.so was not injected after post-fs-data"
+    fi
+    "$MAGISKTMP/magisk64" --zygote-restart >/dev/null 2>&1 || log "WARNING: --zygote-restart failed"
+    ZYG_STATE=$(zygisk_state)
+    ver=$("$MAGISKTMP/magisk64" -c 2>/dev/null || echo "?")
+    mods=$(ls -1 "$SECURE_DIR/modules" 2>/dev/null | wc -l 2>/dev/null || echo 0)
+    mgr=$(pm_run path "$PKG" >/dev/null 2>&1 && echo installed || echo MISSING)
+    log "zygisk repair done: state=$ZYG_STATE lib=$ZYG_LIB ver=$ver modules=$mods manager=$mgr"
+    case "$ZYG_STATE" in
+      armed|active) : ;;
+      *) die zygisk_arm "Zygisk did not arm (state=$ZYG_STATE)" ;;
+    esac
+    res "sl_magisk=ok ver=$ver modules=$mods manager=$mgr daemon=up zygisk_fix=1"
+    res "sl_magisk_zygisk=$ZYG_STATE lib=$ZYG_LIB"
+    exit 0
   fi
 
   if [ "$healthy" = 1 ] && pgrep -x magiskd >/dev/null 2>&1; then
@@ -1379,6 +1480,14 @@ if ! pgrep -x magiskd >/dev/null 2>&1; then
 fi
 
 ZYG_WANT=$("$MAGISK" --sqlite "SELECT value FROM settings WHERE key='zygisk'" 2>/dev/null | sed -n 's/^value=//p' | head -n 1)
+if [ "$FIX_MODE" = 1 ]; then
+  if "$MAGISK" --sqlite "INSERT OR REPLACE INTO settings(key,value) VALUES('zygisk',1)" >/dev/null 2>&1; then
+    ZYG_WANT=1
+    log "zygisk fix: enabled Zygisk in Magisk settings"
+  else
+    die zygisk_db "could not enable zygisk in Magisk settings"
+  fi
+fi
 log "zygisk setting before post-fs-data: ${ZYG_WANT:-<unset>}"
 if [ "$ZYG_WANT" = 1 ]; then
   "$MAGISK" --sqlite "INSERT OR REPLACE INTO settings(key,value) VALUES('zygisk',1)" >/dev/null 2>&1 \

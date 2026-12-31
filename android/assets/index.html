@@ -92,6 +92,7 @@
   .row .field{flex:1;}
   .modal-actions{display:flex; gap:10px; flex-wrap:wrap; margin-top:12px;}
   .modal-status{font-size:12px; color:var(--muted); margin-top:10px; line-height:1.5; min-height:18px;}
+  .modal-status.green{color:var(--green);} .modal-status.red{color:var(--red);} .modal-status.amber{color:var(--amber);}
   .hidden{display:none !important;}
   @media (max-width:820px){
     .sidebar{width:196px; flex-basis:196px;}
@@ -114,7 +115,7 @@
     </nav>
     <div class="side-foot">
       <div class="dev-dot" id="sideDevice">● No device info</div>
-      <div class="ver">v1.4.2</div>
+      <div class="ver">v1.5.1</div>
     </div>
   </aside>
 
@@ -194,6 +195,15 @@
         <div class="msg" id="otaMsg">Checking…</div>
       </div>
       <div class="card about-card">
+        <h3>Zygisk</h3>
+        <div class="msg" style="margin-top:0;">Enable Magisk Zygisk for Zygisk modules. Fix Zygisk reinitializes Magisk and then restarts the VR framework — EureKA.root closes for about 30 seconds; root stays active.</div>
+        <div class="btn-row" style="margin:10px 0 6px;">
+          <button class="btn small" id="zygiskFixBtn">Fix Zygisk</button>
+          <button class="btn small" id="zygiskRefreshBtn">Refresh status</button>
+        </div>
+        <div class="msg" id="zygiskMsg">Checking…</div>
+      </div>
+      <div class="card about-card">
         <h3>Maintenance</h3>
         <div class="btn-row">
           <button class="btn danger" id="unrootBtnTweaks">Unroot headset</button>
@@ -232,23 +242,25 @@
 <div class="modal-back" id="connectModal">
   <div class="modal">
     <h2>Connect headset</h2>
-    <p>EureKa.root talks to the headset's own ADB over <b>127.0.0.1</b>. Tap <b>Connect</b> and the app opens Android Settings at <b>Wireless debugging</b>.</p>
+    <p>EureKa.root talks to the headset's own ADB over <b>127.0.0.1</b>. Tap <b>Connect</b> and the app opens Android Settings at <b>Wireless debugging</b>. Pairing and connect ports are detected automatically — manual entry remains available as a fallback.</p>
     <div class="part">
       <h3>First-time pairing</h3>
-      <p>In Android Settings turn on <b>Wireless debugging</b>, open <b>Pair device with pairing code</b>, then come back here with the pairing port, 6-digit code and main Wireless debugging port.</p>
+      <p>In Android Settings turn on <b>Wireless debugging</b> and open <b>Pair device with pairing code</b>. Keep that dialog open and return here: EureKa.root looks for the pairing and connect ports. Type the 6-digit code and press <b>Pair + connect</b> — leave the port fields blank to use auto-detect.</p>
       <div class="row">
-        <div class="field"><label>Pairing port</label><input id="pairPort" inputmode="numeric" placeholder="e.g. 41235"></div>
+        <div class="field"><label>Pairing port</label><input id="pairPort" inputmode="numeric" placeholder="auto-detected"></div>
         <div class="field"><label>Pairing code</label><input id="pairCode" inputmode="numeric" placeholder="6 digits"></div>
-        <div class="field"><label>Connect port</label><input id="connectPort" inputmode="numeric" placeholder="e.g. 39123"></div>
+        <div class="field"><label>Connect port</label><input id="connectPort" inputmode="numeric" placeholder="auto-detected"></div>
       </div>
+      <div class="modal-status" id="portsMsg"></div>
       <div class="modal-actions">
         <button class="btn small" id="pairBtn">Pair + connect</button>
         <button class="btn small" id="connectOnlyBtn">Connect only</button>
+        <button class="btn small" id="autoDetectBtn">Auto-detect ports</button>
       </div>
     </div>
     <div class="part">
       <h3>Already paired / second time</h3>
-      <p>Ports change when Wireless debugging is turned off. Enter the current <b>connect port</b> above and press Connect only.</p>
+      <p>Ports change when Wireless debugging is turned off. With the connect port blank, press Connect only and EureKa.root detects it automatically; a manual port overrides detection.</p>
       <div class="modal-actions">
         <button class="btn small" id="openSettingsBtn">Open Wireless debugging</button>
       </div>
@@ -287,7 +299,7 @@
 
 <script>
 (function(){
-  const S = { device:null, adb:'disconnected', payload:'checking', root:'unchecked', selinux:'', rootRunning:false, logs:[], update:null };
+  const S = { device:null, adb:'disconnected', adbports:null, payload:'checking', root:'unchecked', selinux:'', rootRunning:false, zygisk:'unchecked', logs:[], update:null };
   const $ = id => document.getElementById(id);
   const pages = { dashboard:'Dashboard', console:'Console', tweaks:'Tweaks', about:'About' };
 
@@ -296,7 +308,7 @@
     document.querySelectorAll('.page').forEach(p => p.classList.toggle('active', p.id === 'page-' + name));
     $('pageTitle').textContent = pages[name];
     if (name === 'tweaks' && typeof Android !== 'undefined') {
-      try { Android.checkDomainBlock(); Android.checkOtaBlock(); } catch(e) {}
+      try { Android.checkDomainBlock(); Android.checkOtaBlock(); Android.checkZygisk(); } catch(e) {}
     }
   }
   document.querySelectorAll('.nav-btn').forEach(b => b.addEventListener('click', () => setPage(b.dataset.page)));
@@ -315,6 +327,19 @@
   }
   function setModalStatus(text){
     $('modalStatus').textContent = text;
+  }
+  function applyDetectedPort(id, value){
+    const el = $(id); if (!el) return;
+    const v = (value || '').trim();
+    if (!v){
+      if (el.dataset.auto === '1'){ el.value = ''; delete el.dataset.auto; }
+      return;
+    }
+    if (!el.value.trim() || el.dataset.auto === '1'){ el.dataset.auto = '1'; el.value = v; }
+  }
+  function markPortManual(id){
+    const el = $(id); if (!el) return;
+    el.addEventListener('input', () => { delete el.dataset.auto; });
   }
   function badge(el, text, cls){ el.textContent = text; el.className = 'badge' + (cls ? ' ' + cls : ''); }
 
@@ -411,11 +436,24 @@
       renderDevice();
     }
     else if (ev.type === 'adb'){
-      if (ev.state === 'connected'){ S.adb = 'connected'; setModalStatus(ev.text || 'Connected.'); setMsg('Local ADB connected.', 'green'); }
+      if (ev.state === 'connected'){
+        S.adb = 'connected'; setModalStatus(ev.text || 'Connected.'); setMsg('Local ADB connected.', 'green');
+        const pm = $('portsMsg'); if (pm){ pm.textContent = ''; pm.className = 'modal-status'; }
+      }
       else if (ev.state === 'disconnected'){ S.adb = 'disconnected'; setModalStatus(ev.text || 'Not connected.'); }
       else if (ev.state === 'pairing'){ setModalStatus(ev.text || 'Working…'); }
       else if (ev.state === 'error'){ S.adb = 'disconnected'; setModalStatus(ev.text || 'Connection failed.'); setMsg(ev.text || 'ADB connection failed.', 'amber'); }
       renderAdb();
+    }
+    else if (ev.type === 'adbports'){
+      S.adbports = ev;
+      applyDetectedPort('connectPort', ev.connectPort || '');
+      applyDetectedPort('pairPort', ev.pairingPort || '');
+      const pm = $('portsMsg');
+      if (pm){
+        pm.textContent = ev.text || '';
+        pm.className = 'modal-status' + (ev.state === 'found' ? ((ev.connectPort && ev.pairingPort) ? ' green' : ' amber') : ev.state === 'error' ? ' red' : ev.state === 'notfound' ? ' amber' : '');
+      }
     }
     else if (ev.type === 'root'){
       if (ev.state === 'rooted'){ S.root = 'rooted'; S.rootRunning = false; S.selinux = ev.selinux || S.selinux; setMsg(ev.text || 'Root active.', 'green'); }
@@ -481,6 +519,16 @@
       else el.className = 'msg accent';
       if (ev.state === 'working') toast(ev.text || 'Working…');
     }
+    else if (ev.type === 'zygisk'){
+      S.zygisk = ev.state || '';
+      const zm = $('zygiskMsg');
+      if (zm){
+        zm.textContent = ev.text || '';
+        zm.className = 'msg' + (ev.state === 'active' ? ' green' : ev.state === 'error' ? ' red' : ev.state === 'working' ? ' accent' : ' amber');
+      }
+      const zbtn = $('zygiskFixBtn');
+      if (zbtn) zbtn.disabled = ev.state === 'working';
+    }
     renderRoot();
   };
 
@@ -488,23 +536,43 @@
     $('connectModal').classList.add('open');
     renderAdb();
     if (S.adb !== 'connected'){
+      if (typeof Android !== 'undefined') { try { Android.discoverPorts(); } catch(e){} }
       $('modalStatus').textContent = 'Opening Android Settings → Developer options → Wireless debugging…';
       try { Android.openWirelessSettings(); } catch(e) { setModalStatus('Could not open Android Settings.'); }
+    } else {
+      setModalStatus('Local ADB already connected.');
     }
   });
-  $('closeModalBtn').addEventListener('click', () => $('connectModal').classList.remove('open'));
-  $('connectModal').addEventListener('click', e => { if (e.target === $('connectModal')) $('connectModal').classList.remove('open'); });
+  function closeConnectModal(){
+    $('connectModal').classList.remove('open');
+    if (typeof Android !== 'undefined') { try { Android.stopPortDiscovery(); } catch(e){} }
+  }
+  $('closeModalBtn').addEventListener('click', closeConnectModal);
+  $('connectModal').addEventListener('click', e => { if (e.target === $('connectModal')) closeConnectModal(); });
+  markPortManual('pairPort');
+  markPortManual('connectPort');
   $('pairBtn').addEventListener('click', () => {
     const pp = $('pairPort').value.trim(), pc = $('pairCode').value.trim(), cp = $('connectPort').value.trim();
-    if (!pp || !pc || !cp){ setModalStatus('Enter pairing port, pairing code and connect port.'); return; }
-    setModalStatus('Pairing…'); Android.pairConnect(pp, pc, cp);
+    if (!/^\d{6}$/.test(pc)){ setModalStatus('Enter the 6-digit pairing code. Leave the ports blank to auto-detect them.'); return; }
+    setModalStatus(pp && cp ? 'Pairing…' : 'Pairing — auto-detecting ports and waiting for the pairing service…');
+    Android.pairConnect(pp, pc, cp);
   });
   $('connectOnlyBtn').addEventListener('click', () => {
     const cp = $('connectPort').value.trim();
-    if (!cp){ setModalStatus('Enter the connect port.'); return; }
-    setModalStatus('Connecting…'); Android.connectOnly(cp);
+    setModalStatus(cp ? 'Connecting…' : 'Auto-detecting the connect port…');
+    Android.connectOnly(cp);
   });
-  $('openSettingsBtn').addEventListener('click', () => { try { Android.openWirelessDebugging(); } catch(e) { setModalStatus('Could not open Android Settings.'); } });
+  $('autoDetectBtn').addEventListener('click', () => {
+    if (typeof Android === 'undefined') return;
+    setModalStatus('Looking for the pairing and connect ports…');
+    try { Android.discoverPorts(); } catch(e) { setModalStatus('Port auto-detect could not start.'); }
+  });
+  $('openSettingsBtn').addEventListener('click', () => {
+    try {
+      if (S.adb !== 'connected') Android.discoverPorts();
+      Android.openWirelessDebugging();
+    } catch(e) { setModalStatus('Could not open Android Settings.'); }
+  });
   $('rootBtn').addEventListener('click', () => { if (typeof Android === 'undefined') return; setMsg('Starting…','accent'); Android.rootStart(); });
   $('refreshBtn').addEventListener('click', () => { if (typeof Android === 'undefined') return; try { const d = JSON.parse(Android.getDeviceInfo()); S.device = d; renderDevice(); Android.refreshRoot(); } catch(e){} });
   $('payloadBtn').addEventListener('click', () => { if (typeof Android === 'undefined') return; setMsg('Downloading payload…','accent'); Android.downloadPayload(); });
@@ -595,6 +663,22 @@
     showConfirm('Restore OTA updates?', 'Re-enables the updater packages and restores update settings.', () => Android.restoreOtaBlock());
   });
   $('otaRefreshBtn').addEventListener('click', () => { if (typeof Android !== 'undefined') Android.checkOtaBlock(); });
+  $('zygiskFixBtn').addEventListener('click', () => {
+    if (typeof Android === 'undefined') return;
+    if (S.zygisk === 'active'){ toast('Zygisk is already active'); Android.checkZygisk(); return; }
+    showConfirm('Fix Zygisk?', 'EureKA.root enables Zygisk in Magisk, reinitializes Magisk, then restarts the VR framework. The headset UI closes for about 30 seconds and EureKA.root closes; root stays active. Continue?', () => {
+      $('zygiskFixBtn').disabled = true;
+      $('zygiskMsg').textContent = 'Starting Zygisk fix…';
+      $('zygiskMsg').className = 'msg accent';
+      Android.fixZygisk();
+    });
+  });
+  $('zygiskRefreshBtn').addEventListener('click', () => {
+    if (typeof Android === 'undefined') return;
+    $('zygiskMsg').textContent = 'Checking Zygisk state…';
+    $('zygiskMsg').className = 'msg accent';
+    Android.checkZygisk();
+  });
   $('clearLogBtn').addEventListener('click', () => { S.logs = []; $('consoleBox').textContent = ''; });
   $('copyLogBtn').addEventListener('click', () => { try { navigator.clipboard.writeText($('consoleBox').textContent); } catch(e){} });
 

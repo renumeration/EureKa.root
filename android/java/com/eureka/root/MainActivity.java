@@ -9,6 +9,9 @@ import android.content.pm.ActivityInfo;
 import android.content.pm.ResolveInfo;
 import android.database.Cursor;
 import android.net.Uri;
+import android.net.nsd.NsdManager;
+import android.net.nsd.NsdServiceInfo;
+import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
@@ -36,9 +39,12 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
@@ -53,11 +59,16 @@ public class MainActivity extends Activity {
     private static final String BASE = "https://raw.githubusercontent.com/renumeration/EureKa.root/main/";
     private static final String EXPECTED_KERNEL = "5.10.252-ge3ce31dc3774";
     private static final Pattern INTEGER = Pattern.compile("-?\\d+");
+    private static final Pattern PREF_VALUE = Pattern.compile(":\\s*([^\\]\\r\\n]+)");
     private static final String[] REMOTE_FILES = {
             "wq7x_run", "wq7x_kprobe", "cranberry_payload.sh", "session.sh",
             "singularity_magisk.sh", "guard.sh", "librootbeer_su.so",
             "HorizonX-Magisk.apk", "asuid", "submount", "fixdir", "rb_daemon", "rb_su"
     };
+    private static final String ADB_CONNECT_SERVICE = "_adb-tls-connect._tcp.";
+    private static final String ADB_PAIRING_SERVICE = "_adb-tls-pairing._tcp.";
+    private static final long PORT_DISCOVERY_TIMEOUT_MS = 180000L;
+    private static final long PORT_AWAIT_MS = 10000L;
 
     private WebView web;
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -75,6 +86,38 @@ public class MainActivity extends Activity {
     private volatile String pendingInstallVersion = "";
     private volatile String pendingInstallUrl = "";
     private volatile boolean installerPromptOpen = false;
+    private final Object portLock = new Object();
+    private final ArrayDeque<PortResolveRequest> portResolveQueue = new ArrayDeque<>();
+    private NsdManager nsdManager;
+    private NsdManager.DiscoveryListener portConnectListener;
+    private NsdManager.DiscoveryListener portPairingListener;
+    private WifiManager.MulticastLock portMulticastLock;
+    private final Runnable portDiscoveryTimeout = this::onPortDiscoveryTimeout;
+    private volatile int portDiscoveryGen = 0;
+    private volatile boolean portDiscoveryWanted = false;
+    private volatile boolean portDiscoveryRunning = false;
+    private volatile boolean portConnectStartFailed = false;
+    private volatile boolean portPairingStartFailed = false;
+    private volatile boolean portConnectRetried = false;
+    private volatile boolean portPairingRetried = false;
+    private volatile String portDiscoveryError = "";
+    private String discoveredConnectPort = "";
+    private String discoveredConnectHost = "";
+    private String discoveredPairingPort = "";
+    private String discoveredPairingHost = "";
+    private boolean portResolving = false;
+
+    private static final class PortResolveRequest {
+        final NsdServiceInfo info;
+        final boolean pairing;
+        final int gen;
+
+        PortResolveRequest(NsdServiceInfo info, boolean pairing, int gen) {
+            this.info = info;
+            this.pairing = pairing;
+            this.gen = gen;
+        }
+    }
 
     private static final class Profile {
         String key = "";
@@ -139,6 +182,7 @@ public class MainActivity extends Activity {
         copyAsset("unroot_probe.sh", unrootProbeLocal);
         otaGuardLocal = new File(getFilesDir(), "eureka_ota_guard.sh");
         copyAsset("ota_guard.sh", otaGuardLocal);
+        nsdManager = (NsdManager) getSystemService(Context.NSD_SERVICE);
 
         web = new WebView(this);
         WebSettings s = web.getSettings();
@@ -179,17 +223,33 @@ public class MainActivity extends Activity {
             installerPromptOpen = false;
             emitUpdate("retry", "Update prompt closed. Tap Install update to try again.", currentVersion(), pendingInstallVersion, pendingInstallUrl, "", "");
         }
+        if (portDiscoveryWanted && !portDiscoveryRunning) {
+            ui.post(this::startPortDiscovery);
+        }
         if (web != null) {
             ui.postDelayed(() -> {
                 Profile p = profile();
                 emit(deviceJson(p));
-                exec.submit(() -> checkAdbStateQuiet());
+                final boolean zygiskPending = getSharedPreferences("eureka", MODE_PRIVATE)
+                        .getBoolean("zygisk_restart_pending", false);
+                exec.submit(() -> {
+                    checkAdbStateQuiet();
+                    if (zygiskPending && adbConnected() && rootAvailable()) {
+                        try {
+                            emitZygiskStatus(readZygiskStatus());
+                        } catch (Exception e) {
+                            emitLog("Zygisk status after restart: " + e.getMessage());
+                        }
+                    }
+                });
             }, 800);
         }
     }
 
     @Override
     protected void onDestroy() {
+        portDiscoveryWanted = false;
+        stopPortDiscoveryInternal(true);
         try {
             if (rootProc != null) rootProc.destroy();
         } catch (Exception ignored) {
@@ -410,6 +470,568 @@ public class MainActivity extends Activity {
         return false;
     }
 
+    private void emitAdbPorts(String state) {
+        try {
+            String cp, pp, ch, ph;
+            synchronized (portLock) {
+                cp = discoveredConnectPort;
+                pp = discoveredPairingPort;
+                ch = discoveredConnectHost;
+                ph = discoveredPairingHost;
+            }
+            String text;
+            if ("searching".equals(state)) {
+                text = "Looking for this headset's ADB ports… Keep Wireless debugging on; for first-time pairing, keep the pairing dialog open.";
+            } else if ("error".equals(state)) {
+                text = "Port auto-detect failed: " + (portDiscoveryError.isEmpty() ? "unknown error" : portDiscoveryError)
+                        + ". Enter the ports manually or try again.";
+            } else if ("notfound".equals(state)) {
+                text = "No ADB ports detected. Keep Wireless debugging on (and the pairing dialog open for first-time pairing), then tap Auto-detect ports.";
+            } else if (!cp.isEmpty() && !pp.isEmpty()) {
+                text = "Ports detected — pairing " + pp + ", connect " + cp + ". Enter the 6-digit pairing code, or use Connect only if already paired.";
+            } else if (!cp.isEmpty()) {
+                text = "Connect port detected (" + cp + "). Open Pair device with pairing code in Settings and keep it open to catch the pairing port.";
+            } else if (!pp.isEmpty()) {
+                text = "Pairing port detected (" + pp + "). Waiting for the connect port…";
+            } else {
+                text = "No ADB ports detected yet.";
+            }
+            JSONObject o = new JSONObject();
+            o.put("type", "adbports");
+            o.put("state", state);
+            o.put("text", text);
+            o.put("connectPort", cp);
+            o.put("pairingPort", pp);
+            o.put("connectHost", ch);
+            o.put("pairingHost", ph);
+            emit(o);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void startPortDiscovery() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            ui.post(this::startPortDiscovery);
+            return;
+        }
+        portDiscoveryWanted = true;
+        stopPortDiscoveryInternal(false);
+        final int gen;
+        synchronized (portLock) {
+            discoveredConnectPort = "";
+            discoveredConnectHost = "";
+            discoveredPairingPort = "";
+            discoveredPairingHost = "";
+            portResolveQueue.clear();
+            portResolving = false;
+            portDiscoveryError = "";
+            portConnectStartFailed = false;
+            portPairingStartFailed = false;
+            portConnectRetried = false;
+            portPairingRetried = false;
+            gen = ++portDiscoveryGen;
+            portLock.notifyAll();
+        }
+        portDiscoveryRunning = true;
+        emitAdbPorts("searching");
+        NsdManager nsd = nsdManager;
+        if (nsd == null) {
+            nsd = (NsdManager) getSystemService(Context.NSD_SERVICE);
+            nsdManager = nsd;
+        }
+        if (nsd == null) {
+            failPortDiscovery("Android NSD service unavailable");
+            return;
+        }
+        acquirePortMulticastLock();
+        portConnectListener = makePortDiscoveryListener(ADB_CONNECT_SERVICE, false, gen);
+        portPairingListener = makePortDiscoveryListener(ADB_PAIRING_SERVICE, true, gen);
+        try {
+            nsd.discoverServices(ADB_CONNECT_SERVICE, NsdManager.PROTOCOL_DNS_SD, portConnectListener);
+        } catch (Exception e) {
+            portConnectStartFailed = true;
+            emitLog("ADB connect-port discovery could not start: " + e.getMessage());
+        }
+        try {
+            nsd.discoverServices(ADB_PAIRING_SERVICE, NsdManager.PROTOCOL_DNS_SD, portPairingListener);
+        } catch (Exception e) {
+            portPairingStartFailed = true;
+            emitLog("ADB pairing-port discovery could not start: " + e.getMessage());
+        }
+        if (portConnectStartFailed && portPairingStartFailed) {
+            failPortDiscovery("could not start mDNS discovery");
+            return;
+        }
+        ui.removeCallbacks(portDiscoveryTimeout);
+        ui.postDelayed(portDiscoveryTimeout, PORT_DISCOVERY_TIMEOUT_MS);
+    }
+
+    private NsdManager.DiscoveryListener makePortDiscoveryListener(final String serviceType, final boolean pairing, final int gen) {
+        return new NsdManager.DiscoveryListener() {
+            @Override
+            public void onDiscoveryStarted(String regType) {
+                emitLog("ADB " + (pairing ? "pairing" : "connect") + "-port discovery started.");
+            }
+
+            @Override
+            public void onServiceFound(final NsdServiceInfo info) {
+                ui.post(() -> {
+                    if (gen != portDiscoveryGen || !portDiscoveryRunning) return;
+                    enqueuePortResolve(info, pairing, gen);
+                });
+            }
+
+            @Override
+            public void onServiceLost(NsdServiceInfo info) {
+            }
+
+            @Override
+            public void onStartDiscoveryFailed(String type, int errorCode) {
+                ui.post(() -> onPortDiscoveryStartFailed(pairing, gen, errorCode));
+            }
+
+            @Override
+            public void onStopDiscoveryFailed(String type, int errorCode) {
+            }
+
+            @Override
+            public void onDiscoveryStopped(String type) {
+            }
+        };
+    }
+
+    private void onPortDiscoveryStartFailed(final boolean pairing, final int gen, final int errorCode) {
+        if (gen != portDiscoveryGen || !portDiscoveryRunning) return;
+        if (errorCode == NsdManager.FAILURE_ALREADY_ACTIVE) {
+            final boolean firstRetry;
+            if (pairing) {
+                firstRetry = !portPairingRetried;
+                portPairingRetried = true;
+            } else {
+                firstRetry = !portConnectRetried;
+                portConnectRetried = true;
+            }
+            if (firstRetry) {
+                ui.postDelayed(() -> retryPortDiscovery(pairing, gen), 450);
+                return;
+            }
+        }
+        if (pairing) portPairingStartFailed = true;
+        else portConnectStartFailed = true;
+        emitLog("ADB " + (pairing ? "pairing" : "connect") + "-port discovery failed (code " + errorCode + ").");
+        if (portConnectStartFailed && portPairingStartFailed) {
+            failPortDiscovery("mDNS discovery failed (code " + errorCode + ")");
+        }
+    }
+
+    private void retryPortDiscovery(final boolean pairing, final int gen) {
+        if (gen != portDiscoveryGen || !portDiscoveryRunning) return;
+        NsdManager nsd = nsdManager;
+        if (nsd == null) {
+            onPortDiscoveryStartFailed(pairing, gen, NsdManager.FAILURE_INTERNAL_ERROR);
+            return;
+        }
+        final String type = pairing ? ADB_PAIRING_SERVICE : ADB_CONNECT_SERVICE;
+        NsdManager.DiscoveryListener listener = makePortDiscoveryListener(type, pairing, gen);
+        if (pairing) portPairingListener = listener;
+        else portConnectListener = listener;
+        try {
+            nsd.discoverServices(type, NsdManager.PROTOCOL_DNS_SD, listener);
+        } catch (Exception e) {
+            onPortDiscoveryStartFailed(pairing, gen, NsdManager.FAILURE_INTERNAL_ERROR);
+        }
+    }
+
+    private void failPortDiscovery(String reason) {
+        portDiscoveryError = reason == null ? "" : reason;
+        stopPortDiscoveryInternal(false);
+        emitAdbPorts("error");
+    }
+
+    private void onPortDiscoveryTimeout() {
+        if (!portDiscoveryRunning) return;
+        boolean any;
+        synchronized (portLock) {
+            any = !discoveredConnectPort.isEmpty() || !discoveredPairingPort.isEmpty();
+        }
+        stopPortDiscoveryInternal(false);
+        emitAdbPorts(any ? "found" : "notfound");
+    }
+
+    private void stopPortDiscoveryInternal(boolean clearWanted) {
+        if (clearWanted) portDiscoveryWanted = false;
+        ui.removeCallbacks(portDiscoveryTimeout);
+        portDiscoveryRunning = false;
+        NsdManager nsd = nsdManager;
+        NsdManager.DiscoveryListener cl = portConnectListener;
+        NsdManager.DiscoveryListener pl = portPairingListener;
+        portConnectListener = null;
+        portPairingListener = null;
+        if (nsd != null) {
+            if (cl != null) {
+                try { nsd.stopServiceDiscovery(cl); } catch (Exception ignored) {
+                }
+            }
+            if (pl != null) {
+                try { nsd.stopServiceDiscovery(pl); } catch (Exception ignored) {
+                }
+            }
+        }
+        releasePortMulticastLock();
+        synchronized (portLock) {
+            portResolveQueue.clear();
+            portResolving = false;
+            portDiscoveryGen++;
+            portLock.notifyAll();
+        }
+    }
+
+    private void acquirePortMulticastLock() {
+        releasePortMulticastLock();
+        try {
+            WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (wm != null) {
+                WifiManager.MulticastLock lock = wm.createMulticastLock("eureka-adb-port-discovery");
+                lock.setReferenceCounted(false);
+                lock.acquire();
+                portMulticastLock = lock;
+            }
+        } catch (Exception e) {
+            emitLog("mDNS multicast lock unavailable: " + e.getMessage());
+        }
+    }
+
+    private void releasePortMulticastLock() {
+        WifiManager.MulticastLock lock = portMulticastLock;
+        portMulticastLock = null;
+        if (lock != null) {
+            try {
+                if (lock.isHeld()) lock.release();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private void enqueuePortResolve(NsdServiceInfo info, boolean pairing, int gen) {
+        synchronized (portLock) {
+            if (gen != portDiscoveryGen || !portDiscoveryRunning) return;
+            portResolveQueue.addLast(new PortResolveRequest(info, pairing, gen));
+        }
+        pumpPortResolveQueue(gen);
+    }
+
+    private void pumpPortResolveQueue(final int gen) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            ui.post(() -> pumpPortResolveQueue(gen));
+            return;
+        }
+        final NsdManager nsd = nsdManager;
+        if (nsd == null || gen != portDiscoveryGen || !portDiscoveryRunning) return;
+        final PortResolveRequest req;
+        synchronized (portLock) {
+            if (portResolving || portResolveQueue.isEmpty()) return;
+            req = portResolveQueue.removeFirst();
+            portResolving = true;
+        }
+        try {
+            nsd.resolveService(req.info, new NsdManager.ResolveListener() {
+                @Override
+                public void onResolveFailed(NsdServiceInfo serviceInfo, int errorCode) {
+                    ui.post(() -> finishPortResolve(gen));
+                }
+
+                @Override
+                public void onServiceResolved(final NsdServiceInfo resolved) {
+                    final int port = resolved.getPort();
+                    final String host = resolved.getHost() == null ? "" : resolved.getHost().getHostAddress();
+                    if (port < 1 || port > 65535) {
+                        ui.post(() -> finishPortResolve(gen));
+                        return;
+                    }
+                    Thread t = new Thread(() -> {
+                        final boolean open = isLocalPortOpen(port);
+                        ui.post(() -> {
+                            if (gen == portDiscoveryGen && portDiscoveryRunning && open) {
+                                updateDiscoveredPort(req.pairing, port, host);
+                            }
+                            finishPortResolve(gen);
+                        });
+                    }, "eureka-adb-port-check");
+                    t.setDaemon(true);
+                    t.start();
+                }
+            });
+        } catch (Exception e) {
+            synchronized (portLock) {
+                portResolving = false;
+            }
+            ui.post(() -> pumpPortResolveQueue(gen));
+        }
+    }
+
+    private void finishPortResolve(int gen) {
+        ui.post(() -> {
+            if (gen != portDiscoveryGen) return;
+            synchronized (portLock) {
+                portResolving = false;
+            }
+            pumpPortResolveQueue(gen);
+        });
+    }
+
+    private void updateDiscoveredPort(boolean pairing, int port, String host) {
+        boolean changed;
+        synchronized (portLock) {
+            String value = String.valueOf(port);
+            if (pairing) {
+                changed = !value.equals(discoveredPairingPort);
+                discoveredPairingPort = value;
+                discoveredPairingHost = host == null ? "" : host;
+            } else {
+                changed = !value.equals(discoveredConnectPort);
+                discoveredConnectPort = value;
+                discoveredConnectHost = host == null ? "" : host;
+            }
+            portLock.notifyAll();
+        }
+        if (changed) {
+            emitLog("Detected local ADB " + (pairing ? "pairing" : "connect") + " port " + port + ".");
+        }
+        emitAdbPorts("found");
+    }
+
+    private static boolean isLocalPortOpen(int port) {
+        Socket s = new Socket();
+        try {
+            s.connect(new InetSocketAddress("127.0.0.1", port), 400);
+            return true;
+        } catch (Exception e) {
+            return false;
+        } finally {
+            try { s.close(); } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private String discoveredPort(boolean pairing) {
+        synchronized (portLock) {
+            return pairing ? discoveredPairingPort : discoveredConnectPort;
+        }
+    }
+
+    private void ensurePortDiscovery() {
+        if (portDiscoveryWanted && portDiscoveryRunning) return;
+        portDiscoveryWanted = true;
+        resetDiscoveredPorts();
+        ui.post(this::startPortDiscovery);
+    }
+
+    private void resetDiscoveredPorts() {
+        synchronized (portLock) {
+            discoveredConnectPort = "";
+            discoveredConnectHost = "";
+            discoveredPairingPort = "";
+            discoveredPairingHost = "";
+            portDiscoveryError = "";
+            portResolveQueue.clear();
+            portResolving = false;
+            portDiscoveryGen++;
+            portLock.notifyAll();
+        }
+    }
+
+    private void awaitPorts(boolean needPairing, boolean needConnect, long timeoutMs) {
+        ensurePortDiscovery();
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        synchronized (portLock) {
+            while (true) {
+                boolean pairingOk = !needPairing || !discoveredPairingPort.isEmpty();
+                boolean connectOk = !needConnect || !discoveredConnectPort.isEmpty();
+                if (pairingOk && connectOk) return;
+                if (!portDiscoveryError.isEmpty()) return;
+                long remaining = deadline - System.currentTimeMillis();
+                if (remaining <= 0) return;
+                try {
+                    portLock.wait(Math.min(remaining, 500L));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+            }
+        }
+    }
+
+    private static String portMissingMessage(boolean pairing) {
+        if (pairing) {
+            return "Pairing port not detected. Open Pair device with pairing code in Settings, keep it open, return here and tap Auto-detect ports — or enter the pairing port manually.";
+        }
+        return "Connect port not detected. Make sure Wireless debugging is on, then tap Auto-detect ports — or enter the connect port manually.";
+    }
+
+    private static final class ZygiskInfo {
+        String state = "unavailable";
+        String magisk = "";
+        String bridge = "";
+        boolean active = false;
+        boolean armed = false;
+        int modules = 0;
+    }
+
+    private ZygiskInfo readZygiskStatus() throws IOException {
+        AdbResult r;
+        String script = readAssetText("zygisk_status.sh");
+        if (rootAvailable()) {
+            r = runRootScript("eureka_zygisk_status.sh", script, 25000);
+            if (!r.out.contains("__HX_ZYG_STATUS__=1")) {
+                r = runShellScript("eureka_zygisk_status.sh", script, 25000);
+            }
+        } else {
+            r = runShellScript("eureka_zygisk_status.sh", script, 25000);
+        }
+        if (!r.out.contains("__HX_ZYG_STATUS__=1")) {
+            throw new IOException(r.out.trim());
+        }
+        ZygiskInfo info = new ZygiskInfo();
+        for (String line : r.out.split("\\r?\\n")) {
+            if (line.startsWith("STATE=")) info.state = line.substring(6).trim();
+            else if (line.startsWith("MAGISK=")) info.magisk = line.substring(7).trim();
+            else if (line.startsWith("BRIDGE=")) info.bridge = line.substring(7).trim();
+            else if (line.startsWith("ACTIVE=")) info.active = "1".equals(line.substring(7).trim());
+            else if (line.startsWith("MODULES=")) {
+                try { info.modules = Integer.parseInt(line.substring(8).trim()); } catch (Exception ignored) {
+                }
+            }
+        }
+        info.active = info.active || "active".equals(info.state);
+        info.armed = "armed".equals(info.state);
+        return info;
+    }
+
+    private void emitZygiskStatus(ZygiskInfo info) {
+        getSharedPreferences("eureka", MODE_PRIVATE).edit().putBoolean("zygisk_restart_pending", false).apply();
+        String mod = info.modules > 0 ? " (" + info.modules + " Zygisk module" + (info.modules == 1 ? "" : "s") + " present)" : "";
+        if (info.active) {
+            emitTweak("zygisk", "active", "Zygisk is active in the running zygote" + mod + ".");
+        } else if ("armed".equals(info.state)) {
+            emitTweak("zygisk", "armed", "Zygisk is armed — Magisk has the loader injected and the native bridge is set. Restart the VR framework to apply it: tap Fix Zygisk.");
+        } else if ("pending".equals(info.state)) {
+            emitTweak("zygisk", "off", "Zygisk is enabled in Magisk, but the loader is not ready. Tap Fix Zygisk to reinitialize Magisk and reload.");
+        } else if ("disabled".equals(info.state)) {
+            emitTweak("zygisk", "off", "Zygisk is disabled. Tap Fix Zygisk to enable it and load the Zygisk loader.");
+        } else if ("no_root".equals(info.state)) {
+            emitTweak("zygisk", "error", "Root is required. Root the headset first.");
+        } else {
+            emitTweak("zygisk", "error", "Magisk is not running; root the headset first.");
+        }
+    }
+
+    private void checkZygiskStatus() {
+        if (!adbConnected()) {
+            emitTweak("zygisk", "error", "ADB not connected.");
+            return;
+        }
+        if (!rootAvailable()) {
+            emitTweak("zygisk", "error", "Root is required. Root the headset first.");
+            return;
+        }
+        try {
+            emitZygiskStatus(readZygiskStatus());
+        } catch (Exception e) {
+            emitTweak("zygisk", "error", "Zygisk status error: " + e.getMessage());
+        }
+    }
+
+    private boolean ensureRemotePayloadFile(String localName, String remote) throws IOException {
+        AdbResult chk = adb(10000, "shell", "test -f " + remote + " && echo HX_FILE_OK");
+        if (chk.out.contains("HX_FILE_OK")) return true;
+        File f = new File(payloadDir, localName);
+        if (!f.isFile() || f.length() <= 0) {
+            Profile p = profile();
+            if (!payloadReady(p) && !ensurePayload(p, false)) return false;
+        }
+        if (!f.isFile() || f.length() <= 0) return false;
+        AdbResult push = adb(60000, "push", f.getAbsolutePath(), remote);
+        emitLog("$ adb push " + localName + " " + remote + "\n" + push.out.trim());
+        return push.code == 0 && !push.out.toLowerCase(Locale.ROOT).contains("error");
+    }
+
+    private boolean pushBundledZygiskMagisk() throws IOException {
+        String script = readAssetText("zygisk_magisk.sh");
+        File local = stageLocalScript("eureka_zygisk_magisk.sh", script);
+        AdbResult p = adb(20000, "push", local.getAbsolutePath(), "/data/local/tmp/eureka_zygisk_magisk.sh");
+        emitLog("$ adb push eureka_zygisk_magisk.sh /data/local/tmp/eureka_zygisk_magisk.sh\n" + p.out.trim());
+        return p.code == 0;
+    }
+
+    private void restartZygoteForZygisk() {
+        try {
+            getSharedPreferences("eureka", MODE_PRIVATE).edit().putBoolean("zygisk_restart_pending", true).commit();
+            emitLog("Requesting zygote restart to load Zygisk. EureKA.root closes while the VR framework restarts.");
+            emitTweak("zygisk", "working", "Restarting the VR framework now — EureKA.root will close and the headset UI returns in about 30 seconds. Root stays active.");
+            try {
+                Thread.sleep(500);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            AdbResult r = adb(20000, "shell", "su -c 'setprop ctl.restart zygote'");
+            emitLog(r.out.trim());
+        } catch (Exception e) {
+            emitLog("Zygote restart request ended: " + e);
+        }
+    }
+
+    private void doFixZygisk() {
+        if (!adbConnected()) {
+            emitTweak("zygisk", "error", "ADB not connected.");
+            return;
+        }
+        if (!rootAvailable()) {
+            emitTweak("zygisk", "error", "Root is required. Root the headset first.");
+            return;
+        }
+        try {
+            emitTweak("zygisk", "working", "Checking Zygisk state...");
+            ZygiskInfo before = readZygiskStatus();
+            if (before.active) {
+                emitZygiskStatus(before);
+                return;
+            }
+            if (before.armed) {
+                emitTweak("zygisk", "working", "Zygisk is armed. Restarting the VR framework...");
+                restartZygoteForZygisk();
+                return;
+            }
+            emitTweak("zygisk", "working", "Preparing the Zygisk payload...");
+            if (!pushBundledZygiskMagisk()) {
+                emitTweak("zygisk", "error", "Could not stage the Zygisk payload on the headset.");
+                return;
+            }
+            if (!ensureRemotePayloadFile("HorizonX-Magisk.apk", "/data/local/tmp/HorizonX-Magisk.apk")
+                    || !ensureRemotePayloadFile("guard.sh", "/data/local/tmp/guard.sh")
+                    || !ensureRemotePayloadFile("librootbeer_su.so", "/data/local/tmp/librootbeer_su.so")) {
+                emitTweak("zygisk", "error", "Could not stage the Magisk payload files. Re-root the headset and retry.");
+                return;
+            }
+            emitTweak("zygisk", "working", "Enabling Zygisk and reinitializing Magisk. This can take a minute...");
+            AdbResult r = runRootScript("eureka_zygisk_fix.sh", readAssetText("zygisk_fix.sh"), 240000);
+            for (String line : r.out.split("\\r?\\n")) emitLog(line);
+            emitTweak("zygisk", "working", "Verifying Zygisk state...");
+            ZygiskInfo after = readZygiskStatus();
+            if (after.active) {
+                emitZygiskStatus(after);
+                return;
+            }
+            if (after.armed) {
+                emitTweak("zygisk", "working", "Zygisk enabled. Restarting the VR framework...");
+                restartZygoteForZygisk();
+                return;
+            }
+            emitTweak("zygisk", "error", "Zygisk fix did not complete (state: " + after.state + "). Check the console, then re-root or reboot and retry.");
+        } catch (Exception e) {
+            emitTweak("zygisk", "error", "Zygisk fix error: " + e.getMessage());
+        }
+    }
+
     private void checkRootState() {
         if (!adbConnected()) {
             emitStatus("adb", "disconnected", "Local ADB not connected.", false);
@@ -439,30 +1061,70 @@ public class MainActivity extends Activity {
     }
 
     private void doPairConnect(String pairPort, String code, String connectPort) {
+        String pp = pairPort == null ? "" : pairPort.trim();
+        String cc = connectPort == null ? "" : connectPort.trim();
+        String pc = code == null ? "" : code.trim();
+        if (pc.isEmpty()) {
+            emitStatus("adb", "error", "Enter the 6-digit pairing code.", false);
+            return;
+        }
         emitStatus("adb", "pairing", "Starting local ADB server...", false);
         AdbResult srv = adb(15000, "start-server");
         emitLog(srv.out.trim());
-        if (pairPort != null && !pairPort.trim().isEmpty() && code != null && !code.trim().isEmpty()) {
-            emitStatus("adb", "pairing", "Pairing with 127.0.0.1:" + pairPort + "...", false);
-            AdbResult pr = adb(30000, "pair", "127.0.0.1:" + pairPort.trim(), code.trim());
-            emitLog("$ adb pair 127.0.0.1:" + pairPort.trim() + " <code>\n" + pr.out.trim());
+        if (pp.isEmpty() || cc.isEmpty()) {
+            String waitText;
+            if (pp.isEmpty() && cc.isEmpty()) waitText = "Detecting ADB pairing and connect ports...";
+            else if (pp.isEmpty()) waitText = "Detecting ADB pairing port...";
+            else waitText = "Detecting ADB connect port...";
+            emitStatus("adb", "pairing", waitText, false);
+            awaitPorts(pp.isEmpty(), cc.isEmpty(), PORT_AWAIT_MS);
+            if (pp.isEmpty()) pp = discoveredPort(true);
+            if (cc.isEmpty()) cc = discoveredPort(false);
+            if (pp.isEmpty()) {
+                emitStatus("adb", "error", portMissingMessage(true), false);
+                return;
+            }
+            if (cc.isEmpty()) {
+                emitStatus("adb", "error", portMissingMessage(false), false);
+                return;
+            }
+            emitLog("Using auto-detected ADB ports: pairing=" + pp + ", connect=" + cc);
         }
-        doConnect(connectPort);
+        emitStatus("adb", "pairing", "Pairing with 127.0.0.1:" + pp + "...", false);
+        AdbResult pr = adb(30000, "pair", "127.0.0.1:" + pp, pc);
+        emitLog("$ adb pair 127.0.0.1:" + pp + " <code>\n" + pr.out.trim());
+        doConnect(cc);
     }
 
     private void doConnect(String connectPort) {
-        if (connectPort == null || connectPort.trim().isEmpty()) {
-            emitStatus("adb", "error", "Enter the Wireless debugging connect port.", false);
-            return;
+        String cp = connectPort == null ? "" : connectPort.trim();
+        if (cp.isEmpty()) {
+            emitStatus("adb", "pairing", "Detecting ADB connect port...", false);
+            awaitPorts(false, true, PORT_AWAIT_MS);
+            cp = discoveredPort(false);
+            if (cp.isEmpty()) {
+                emitStatus("adb", "error", portMissingMessage(false), false);
+                return;
+            }
+            emitLog("Using auto-detected connect port: " + cp);
         }
-        emitStatus("adb", "pairing", "Connecting to 127.0.0.1:" + connectPort + "...", false);
-        AdbResult cr = adb(30000, "connect", "127.0.0.1:" + connectPort.trim());
-        emitLog("$ adb connect 127.0.0.1:" + connectPort.trim() + "\n" + cr.out.trim());
+        emitStatus("adb", "pairing", "Connecting to 127.0.0.1:" + cp + "...", false);
+        AdbResult cr = adb(30000, "connect", "127.0.0.1:" + cp);
+        emitLog("$ adb connect 127.0.0.1:" + cp + "\n" + cr.out.trim());
         AdbResult dev = adb(12000, "devices");
         emitLog(dev.out.trim());
         if (adbConnected()) {
-            emitStatus("adb", "connected", "Connected to headset ADB on 127.0.0.1:" + connectPort.trim(), true);
+            emitStatus("adb", "connected", "Connected to headset ADB on 127.0.0.1:" + cp, true);
+            portDiscoveryWanted = false;
+            ui.post(() -> stopPortDiscoveryInternal(false));
             checkRootState();
+            if (getSharedPreferences("eureka", MODE_PRIVATE).getBoolean("zygisk_restart_pending", false)) {
+                try {
+                    emitZygiskStatus(readZygiskStatus());
+                } catch (Exception e) {
+                    emitLog("Zygisk status after reconnect: " + e.getMessage());
+                }
+            }
         } else {
             emitStatus("adb", "error", "ADB connect did not produce a device. Check the port and accept the debugging prompt.", false);
         }
@@ -514,8 +1176,19 @@ public class MainActivity extends Activity {
             rootProc = null;
             rootRunning = false;
             emitLog("Root process exited with code " + code);
-            if (code == 0) emitStatus("root", "ok", "Root chain finished. Verifying...", true);
-            else emitStatus("root", "error", "Root chain ended with code " + code + ". See console.", false);
+            if (code == 0) {
+                emitStatus("root", "ok", "Root chain finished. Verifying...", true);
+                AdbResult zr = adb(12000, "shell",
+                        "grep -h '^sl_magisk_zygisk=' /data/local/tmp/rootbeer_result /data/local/tmp/rootbeer_payload_result 2>/dev/null | tail -n 1");
+                if (zr.out.contains("sl_magisk_zygisk=armed")) {
+                    emitLog("Zygisk is enabled and armed; restarting the VR framework once to load it (root stays active).");
+                    emitStatus("root", "ok", "Root complete. Zygisk armed; restarting the VR framework once...", true);
+                    restartZygoteForZygisk();
+                    return;
+                }
+            } else {
+                emitStatus("root", "error", "Root chain ended with code " + code + ". See console.", false);
+            }
             checkRootState();
         } catch (Exception e) {
             rootRunning = false;
@@ -1103,11 +1776,13 @@ public class MainActivity extends Activity {
                 emitTweak("ota", "error", "OTA status check failed: " + r.out.trim());
                 return;
             }
-            String upi = "0", upd = "0", nuxi = "0", nuxd = "0", guard = "0", root = "0", uec = "0";
+            String upi = "0", upd = "0", uprot = "0", upxml = "0", nuxi = "0", nuxd = "0", guard = "0", root = "0", uec = "0";
             String url = "", dl = "", otaoff = "", defer = "", app = "", shut = "";
             for (String line : r.out.split("\\r?\\n")) {
                 if (line.startsWith("UPI=")) upi = line.substring(4).trim();
                 else if (line.startsWith("UPD=")) upd = line.substring(4).trim();
+                else if (line.startsWith("UPROT=")) uprot = line.substring(6).trim();
+                else if (line.startsWith("UPXML=")) upxml = line.substring(6).trim();
                 else if (line.startsWith("NUXI=")) nuxi = line.substring(5).trim();
                 else if (line.startsWith("NUXD=")) nuxd = line.substring(5).trim();
                 else if (line.startsWith("GUARD=")) guard = line.substring(6).trim();
@@ -1123,33 +1798,36 @@ public class MainActivity extends Activity {
             boolean rootOn = "1".equals(root);
             boolean upInstalled = "1".equals(upi);
             boolean upDisabled = "1".equals(upd);
+            boolean upProtected = "1".equals(uprot) && !upDisabled;
+            boolean upXmlQueued = "1".equals(upxml) && upInstalled && !upDisabled;
             boolean nuxInstalled = "1".equals(nuxi);
             boolean nuxDisabled = "1".equals(nuxd);
-            boolean upOk = !upInstalled || upDisabled;
+            boolean upOk = !upInstalled || upDisabled || upProtected || upXmlQueued;
             boolean nuxOk = !nuxInstalled || nuxDisabled;
             boolean guardOn = "1".equals(guard);
             boolean uecOk = "1".equals(uec);
             boolean urlAny = url.contains("127.0.0.1") || dl.contains("127.0.0.1");
             boolean urlBlocked = url.contains("127.0.0.1") && dl.contains("127.0.0.1");
             boolean autoBlocked = "1".equals(otaoff);
-            boolean prefsBlocked = "999999999999".equals(lastInteger(defer))
-                    && "0".equals(lastInteger(app))
-                    && "0".equals(lastInteger(shut));
-            boolean prefsTouched = "999999999999".equals(lastInteger(defer))
-                    || "0".equals(lastInteger(app))
-                    || "0".equals(lastInteger(shut));
+            boolean prefsBlocked = prefDeferBlocked(defer) && prefFalse(app) && prefFalse(shut);
+            boolean prefsTouched = prefDeferBlocked(defer) || prefFalse(app) || prefFalse(shut);
             boolean full = urlBlocked && autoBlocked && upOk && nuxOk && (!rootOn || prefsBlocked);
             boolean any = urlAny || autoBlocked || (rootOn && prefsTouched) || guardOn
-                    || (upInstalled && upDisabled) || (nuxInstalled && nuxDisabled);
+                    || (upInstalled && (upDisabled || upProtected || upXmlQueued)) || (nuxInstalled && nuxDisabled);
             String state = full ? "on" : (any ? "partial" : "off");
             StringBuilder summary = new StringBuilder();
             summary.append("URLs: ").append(urlBlocked ? "127.0.0.1" : (urlAny ? "partly redirected" : "stock"));
             summary.append(" | auto-OTA: ").append(autoBlocked ? "off" : "stock");
             summary.append(" | prefs: ");
-            if (rootOn) summary.append(prefsBlocked ? "defer/app/shutdown off" : "not fully set");
+            if (rootOn && prefsBlocked) summary.append("defer/app/shutdown off");
+            else if (rootOn) {
+                summary.append("defer=").append(prefValue(defer).isEmpty() ? "?" : prefValue(defer));
+                summary.append(", app=").append(prefValue(app).isEmpty() ? "?" : prefValue(app));
+                summary.append(", shutdown=").append(prefValue(shut).isEmpty() ? "?" : prefValue(shut));
+            }
             else summary.append("unreadable (root offline)");
-            summary.append(" | updater pkg: ").append(pkgState(upInstalled, upDisabled));
-            summary.append(" | NUX pkg: ").append(pkgState(nuxInstalled, nuxDisabled));
+            summary.append(" | updater pkg: ").append(pkgState(upInstalled, upDisabled, upProtected, upXmlQueued));
+            summary.append(" | NUX pkg: ").append(pkgState(nuxInstalled, nuxDisabled, false, false));
             summary.append(" | live guard: ").append(guardOn ? "running" : "off");
             if (!guardOn && !uecOk) summary.append(" (update_engine_client unavailable)");
             String text;
@@ -1158,23 +1836,46 @@ public class MainActivity extends Activity {
             else text = "OTA Update Blocker off. " + summary;
             if (full && !guardOn && uecOk) text += " Live guard not running; reapply Block updates to rearm it.";
             else if (!full && any) text += " Reapply Block updates to restore the missing layers.";
+            if (full && upXmlQueued) text += " Updater package disable is queued in package-restrictions for the next boot; current layers already block updates.";
             emitTweak("ota", state, text);
         } catch (Exception e) {
             emitTweak("ota", "error", "OTA status error: " + e.getMessage());
         }
     }
 
-    private static String pkgState(boolean installed, boolean disabled) {
+    private static String pkgState(boolean installed, boolean disabled, boolean protectedPkg, boolean queued) {
         if (!installed) return "not installed";
-        return disabled ? "disabled" : "ENABLED";
+        if (disabled) return "disabled";
+        if (queued) return "protected — XML disable queued for reboot";
+        if (protectedPkg) return "platform-protected (other layers active)";
+        return "ENABLED";
     }
 
-    private static String lastInteger(String s) {
+    private static String prefValue(String s) {
         if (s == null) return "";
-        Matcher m = INTEGER.matcher(s);
-        String last = "";
-        while (m.find()) last = m.group();
-        return last;
+        Matcher m = PREF_VALUE.matcher(s);
+        if (m.find()) return m.group(1).trim();
+        return s.trim();
+    }
+
+    private static long prefLong(String s) {
+        Matcher m = INTEGER.matcher(prefValue(s));
+        if (!m.find()) return Long.MIN_VALUE;
+        try {
+            return Long.parseLong(m.group());
+        } catch (Exception e) {
+            return Long.MIN_VALUE;
+        }
+    }
+
+    private static boolean prefFalse(String s) {
+        String v = prefValue(s).toLowerCase(Locale.ROOT);
+        if ("false".equals(v) || "off".equals(v) || "0".equals(v)) return true;
+        return prefLong(s) == 0L;
+    }
+
+    private static boolean prefDeferBlocked(String s) {
+        return prefLong(s) >= 999999999999L;
     }
 
     private void applyOtaBlock() {
@@ -1259,6 +1960,18 @@ public class MainActivity extends Activity {
                 emitLog(srv.out.trim());
                 doConnect(connectPort);
             });
+        }
+
+        @JavascriptInterface
+        public void discoverPorts() {
+            portDiscoveryWanted = true;
+            resetDiscoveredPorts();
+            ui.post(MainActivity.this::startPortDiscovery);
+        }
+
+        @JavascriptInterface
+        public void stopPortDiscovery() {
+            ui.post(() -> stopPortDiscoveryInternal(true));
         }
 
         @JavascriptInterface
@@ -1362,6 +2075,16 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void checkOtaBlock() {
             exec.submit(MainActivity.this::checkOtaBlock);
+        }
+
+        @JavascriptInterface
+        public void fixZygisk() {
+            exec.submit(MainActivity.this::doFixZygisk);
+        }
+
+        @JavascriptInterface
+        public void checkZygisk() {
+            exec.submit(MainActivity.this::checkZygiskStatus);
         }
 
         @JavascriptInterface
