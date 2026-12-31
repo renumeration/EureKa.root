@@ -35,6 +35,10 @@ or copy the APK to the headset and open it with the package installer.
 
 Supported builds: Quest 3 `eureka` `53145330044500520` · Quest 3S `panther` `4183210031400610` · kernel `5.10.252-ge3ce31dc3774`.
 
+## Community
+
+Join the Discord: https://discord.gg/kVqgjqQDe2
+
 ## Repository layout
 
 - `android/` — app source, APK, build script, assets and adb licenses (`android/README.md`)

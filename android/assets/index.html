@@ -78,6 +78,13 @@
   .about-card a{color:var(--accent);}
   .about-card code{font-family:"Roboto Mono",Consolas,monospace; font-size:11.5px; color:#c9cbdc; background:var(--input); padding:1px 4px; border-radius:4px;}
   .about-card ul{color:var(--muted); font-size:13px; line-height:1.7; padding-left:20px; margin:6px 0 12px;}
+  .handnote{position:relative; margin:0 0 16px; padding:16px 18px 14px; background:linear-gradient(135deg,#211b31,#171821 72%); border:1px dashed #8b5cf6; border-radius:10px; box-shadow:0 6px 18px rgba(0,0,0,.25); transform:rotate(-.35deg);}
+  .handnote:before{content:"✎"; position:absolute; top:8px; right:14px; font-size:22px; color:#8b5cf6; opacity:.75; transform:rotate(-12deg);}
+  .handnote-kicker{font-size:11px; font-weight:800; letter-spacing:1.3px; text-transform:uppercase; color:var(--accent); margin-bottom:5px;}
+  .handnote-text{font-size:14px; line-height:1.55; color:#d7dae6; margin:0 0 10px; max-width:calc(100% - 36px);}
+  .handnote .btn-row{margin:8px 0 6px;}
+  .handnote a{color:#c4b5fd; font-weight:700; text-decoration:none;}
+  .discord-btn{background:#5865f2; color:#fff;}
   .modal-back{position:fixed; inset:0; background:rgba(0,0,0,.65); display:none; align-items:center; justify-content:center; z-index:50; padding:20px;}
   .modal-back.open{display:flex;}
   .modal{width:620px; max-width:96vw; max-height:94vh; overflow:auto; background:#15161d; border:1px solid var(--border); border-radius:12px; padding:24px;}
@@ -116,7 +123,7 @@
     </nav>
     <div class="side-foot">
       <div class="dev-dot" id="sideDevice">● No device info</div>
-      <div class="ver">v1.6.0</div>
+      <div class="ver">v1.60.1</div>
     </div>
   </aside>
 
@@ -232,6 +239,14 @@
           <button class="btn small" id="downloadSingularityBtn">Singularity — Download APK</button>
           <button class="btn small" id="downloadHorizonxBtn">HorizonX (PC REQUIRED) — Download ZIP</button>
         </div>
+      </div>
+      <div class="handnote">
+        <div class="handnote-kicker">A little note</div>
+        <p class="handnote-text">Join the Discord for EureKA.root updates, help, bug reports, and modding chatter.</p>
+        <div class="btn-row">
+          <button class="btn small discord-btn" id="joinDiscordBtn">Join the Discord</button>
+        </div>
+        <a href="https://discord.gg/kVqgjqQDe2" id="discordLink">discord.gg/kVqgjqQDe2</a>
       </div>
       <div class="card about-card">
         <h3>Credits</h3>
@@ -629,6 +644,11 @@
   $('downloadHorizonxBtn').addEventListener('click', () => {
     if (typeof Android !== 'undefined') Android.openUrl('https://github.com/Jamman101213/HorizonX-PC/releases/download/1.0.1/HorizonX-V1.0.1.zip');
   });
+  function openDiscord(){
+    if (typeof Android !== 'undefined') Android.openUrl('https://discord.gg/kVqgjqQDe2');
+  }
+  $('joinDiscordBtn').addEventListener('click', openDiscord);
+  $('discordLink').addEventListener('click', e => { e.preventDefault(); openDiscord(); });
   $('updateDownloadBtn').addEventListener('click', () => {
     if (typeof Android === 'undefined' || !S.update) return;
     $('updateDownloadBtn').disabled = true;
