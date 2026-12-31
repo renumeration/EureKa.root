@@ -43,6 +43,7 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.ArrayDeque;
 import java.util.Arrays;
@@ -67,6 +68,8 @@ public class MainActivity extends Activity {
     };
     private static final String ADB_CONNECT_SERVICE = "_adb-tls-connect._tcp.";
     private static final String ADB_PAIRING_SERVICE = "_adb-tls-pairing._tcp.";
+    private static final String FRIDA_LATEST_API = "https://api.github.com/repos/frida/frida/releases/latest";
+    private static final String FRIDA_XZ_REMOTE = "/data/local/tmp/eureka_frida_server.xz";
     private static final long PORT_DISCOVERY_TIMEOUT_MS = 180000L;
     private static final long PORT_AWAIT_MS = 10000L;
 
@@ -1029,6 +1032,314 @@ public class MainActivity extends Activity {
             emitTweak("zygisk", "error", "Zygisk fix did not complete (state: " + after.state + "). Check the console, then re-root or reboot and retry.");
         } catch (Exception e) {
             emitTweak("zygisk", "error", "Zygisk fix error: " + e.getMessage());
+        }
+    }
+
+    private static final class FridaRelease {
+        String tag = "";
+        String version = "";
+        String assetName = "";
+        String url = "";
+        String digest = "";
+        long size = 0;
+    }
+
+    private static final class FridaInfo {
+        boolean installed = false;
+        boolean running = false;
+        boolean listening = false;
+        String version = "";
+        String pid = "";
+    }
+
+    private FridaInfo readFridaStatus() throws IOException {
+        String script = readAssetText("frida_status.sh");
+        AdbResult r = runRootScript("eureka_frida_status.sh", script, 25000);
+        if (!r.out.contains("__HX_FRIDA_STATUS__=1")) {
+            r = runShellScript("eureka_frida_status.sh", script, 25000);
+        }
+        if (!r.out.contains("__HX_FRIDA_STATUS__=1")) {
+            throw new IOException(r.out.trim());
+        }
+        FridaInfo info = new FridaInfo();
+        for (String line : r.out.split("\\r?\\n")) {
+            if (line.startsWith("INSTALLED=")) info.installed = "1".equals(line.substring(10).trim());
+            else if (line.startsWith("VERSION=")) info.version = line.substring(8).trim();
+            else if (line.startsWith("RUNNING=")) info.running = "1".equals(line.substring(8).trim());
+            else if (line.startsWith("PID=")) info.pid = line.substring(4).trim();
+            else if (line.startsWith("LISTEN=")) info.listening = "1".equals(line.substring(7).trim());
+        }
+        return info;
+    }
+
+    private void emitFridaStatus(FridaInfo info) {
+        String v = info.version.isEmpty() ? "" : " " + info.version;
+        if (info.running) {
+            String pid = info.pid.isEmpty() ? "" : " (PID " + info.pid + ")";
+            if (info.listening) {
+                emitTweak("frida", "running", "Frida Server" + v + " is running on 127.0.0.1:27042" + pid + ".");
+            } else {
+                emitTweak("frida", "running", "Frida Server" + v + " is running" + pid + ", but port 27042 is not listening yet.");
+            }
+        } else if (info.installed) {
+            emitTweak("frida", "stopped", "Frida Server" + v + " is installed but not running. Tap Install latest + start.");
+        } else {
+            emitTweak("frida", "off", "Frida Server is not installed. Tap Install latest + start.");
+        }
+    }
+
+    private void checkFridaStatus() {
+        if (!adbConnected()) {
+            emitTweak("frida", "error", "ADB not connected.");
+            return;
+        }
+        if (!rootAvailable()) {
+            emitTweak("frida", "error", "Root is required. Root the headset first.");
+            return;
+        }
+        try {
+            emitFridaStatus(readFridaStatus());
+        } catch (Exception e) {
+            emitTweak("frida", "error", "Frida status error: " + e.getMessage());
+        }
+    }
+
+    private FridaRelease fetchLatestFridaRelease() throws IOException {
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(FRIDA_LATEST_API);
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setConnectTimeout(15000);
+            conn.setReadTimeout(25000);
+            conn.setInstanceFollowRedirects(true);
+            conn.setRequestProperty("User-Agent", "EureKa.root-Android/" + currentVersion());
+            conn.setRequestProperty("Accept", "application/vnd.github+json");
+            int code = conn.getResponseCode();
+            InputStream stream = code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream();
+            StringBuilder sb = new StringBuilder();
+            if (stream != null) {
+                try (BufferedReader br = new BufferedReader(new InputStreamReader(stream, StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = br.readLine()) != null) sb.append(line).append('\n');
+                }
+            }
+            if (code != 200) throw new IOException("GitHub HTTP " + code);
+            JSONObject j = new JSONObject(sb.toString());
+            String tag = j.optString("tag_name", "").trim();
+            JSONArray assets = j.optJSONArray("assets");
+            JSONObject chosen = null;
+            if (assets != null) {
+                for (int i = 0; i < assets.length(); i++) {
+                    JSONObject a = assets.getJSONObject(i);
+                    String name = a.optString("name", "");
+                    if (name.startsWith("frida-server-") && name.endsWith("-android-arm64.xz")) {
+                        chosen = a;
+                        break;
+                    }
+                }
+            }
+            if (tag.isEmpty()) throw new IOException("GitHub returned a release without a tag");
+            if (chosen == null) throw new IOException("No android-arm64 frida-server asset in " + tag);
+            FridaRelease rel = new FridaRelease();
+            rel.tag = tag;
+            rel.version = tag.replaceFirst("^[vV]", "");
+            rel.assetName = chosen.optString("name", "");
+            rel.url = chosen.optString("browser_download_url", "");
+            rel.digest = chosen.optString("digest", "");
+            rel.size = chosen.optLong("size", 0L);
+            if (rel.url.isEmpty()) throw new IOException("frida-server asset has no download URL");
+            return rel;
+        } catch (Exception e) {
+            if (e instanceof IOException) throw (IOException) e;
+            throw new IOException("latest Frida release lookup failed: " + e.getMessage());
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private static String toHex(byte[] data) {
+        StringBuilder sb = new StringBuilder(data.length * 2);
+        for (byte b : data) sb.append(String.format(Locale.ROOT, "%02x", b & 0xff));
+        return sb.toString();
+    }
+
+    private static String sha256Hex(File file) throws IOException {
+        MessageDigest md;
+        try {
+            md = MessageDigest.getInstance("SHA-256");
+        } catch (Exception e) {
+            throw new IOException("SHA-256 unavailable");
+        }
+        try (InputStream in = new FileInputStream(file)) {
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = in.read(buf)) > 0) md.update(buf, 0, n);
+        }
+        return toHex(md.digest());
+    }
+
+    private File downloadFridaAsset(FridaRelease rel) throws IOException {
+        File dir = new File(getCacheDir(), "frida");
+        if (!dir.exists() && !dir.mkdirs()) throw new IOException("cannot create Frida cache dir");
+        File dest = new File(dir, rel.assetName);
+        File part = new File(dest.getAbsolutePath() + ".part");
+        String expected = rel.digest == null ? "" : rel.digest.trim().toLowerCase(Locale.ROOT);
+        if (expected.startsWith("sha256:")) expected = expected.substring(7).trim();
+        if (!expected.matches("[0-9a-f]{64}")) expected = "";
+        if (dest.isFile() && dest.length() > 0 && (rel.size <= 0 || dest.length() == rel.size)) {
+            if (expected.isEmpty() || expected.equals(sha256Hex(dest))) {
+                emitLog("Using cached " + rel.assetName + " (" + dest.length() + " bytes).");
+                return dest;
+            }
+        }
+        if (part.exists()) part.delete();
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(rel.url);
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setConnectTimeout(20000);
+            conn.setReadTimeout(120000);
+            conn.setInstanceFollowRedirects(true);
+            conn.setRequestProperty("User-Agent", "EureKa.root-Android/" + currentVersion());
+            int code = conn.getResponseCode();
+            if (code != 200) throw new IOException("download HTTP " + code);
+            long total = conn.getContentLengthLong();
+            if (total <= 0) total = rel.size;
+            MessageDigest md;
+            try {
+                md = MessageDigest.getInstance("SHA-256");
+            } catch (Exception e) {
+                throw new IOException("SHA-256 unavailable");
+            }
+            long done = 0;
+            int lastBucket = -1;
+            byte[] buf = new byte[65536];
+            try (InputStream in = conn.getInputStream(); OutputStream out = new FileOutputStream(part)) {
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    out.write(buf, 0, n);
+                    md.update(buf, 0, n);
+                    done += n;
+                    if (total > 0) {
+                        int pct = (int) Math.min(99L, (done * 100L) / total);
+                        int bucket = pct / 10;
+                        if (bucket > lastBucket) {
+                            lastBucket = bucket;
+                            emitTweak("frida", "working", "Downloading frida-server " + rel.version + "... " + pct + "%");
+                        }
+                    }
+                }
+            }
+            if (done <= 0) throw new IOException("empty download");
+            String got = toHex(md.digest());
+            if (!expected.isEmpty() && !expected.equals(got)) throw new IOException("SHA-256 mismatch");
+            if (dest.exists() && !dest.delete()) throw new IOException("cannot replace cached download");
+            if (!part.renameTo(dest)) throw new IOException("could not save frida-server download");
+            emitLog("Downloaded " + rel.assetName + " (" + dest.length() + " bytes, sha256 " + got + ").");
+            return dest;
+        } catch (Exception e) {
+            if (e instanceof IOException) throw (IOException) e;
+            throw new IOException("Frida download failed: " + e.getMessage());
+        } finally {
+            if (conn != null) conn.disconnect();
+            if (part.exists()) part.delete();
+        }
+    }
+
+    private AdbResult runFridaInstallScript(FridaRelease rel) throws IOException {
+        String safeVersion = rel.version.replaceAll("[^0-9A-Za-z._-]", "_");
+        if (safeVersion.isEmpty()) safeVersion = "latest";
+        String script = readAssetText("frida_install_start.sh").replace("__FRIDA_VERSION__", safeVersion);
+        return runRootScript("eureka_frida_install.sh", script, 240000);
+    }
+
+    private void doInstallFrida() {
+        if (!adbConnected()) {
+            emitTweak("frida", "error", "ADB not connected.");
+            return;
+        }
+        if (!rootAvailable()) {
+            emitTweak("frida", "error", "Root is required. Root the headset first.");
+            return;
+        }
+        try {
+            emitTweak("frida", "working", "Checking for the latest frida-server release...");
+            FridaRelease rel = fetchLatestFridaRelease();
+            emitLog("Latest Frida release: " + rel.tag + " (" + rel.assetName + ", " + rel.size + " bytes).");
+            FridaInfo before = null;
+            try {
+                before = readFridaStatus();
+            } catch (Exception e) {
+                emitLog("Frida status before install: " + e.getMessage());
+            }
+            boolean latestInstalled = before != null && before.installed
+                    && !before.version.isEmpty() && rel.version.equals(before.version);
+            if (latestInstalled && before.running) {
+                emitFridaStatus(before);
+                return;
+            }
+            adb(8000, "shell", "rm -f " + FRIDA_XZ_REMOTE);
+            if (!latestInstalled) {
+                emitTweak("frida", "working", "Downloading frida-server " + rel.version + "...");
+                File asset = downloadFridaAsset(rel);
+                emitTweak("frida", "working", "Pushing frida-server " + rel.version + " to the headset...");
+                AdbResult push = adb(120000, "push", asset.getAbsolutePath(), FRIDA_XZ_REMOTE);
+                emitLog("$ adb push " + asset.getName() + " " + FRIDA_XZ_REMOTE + "\n" + push.out.trim());
+                if (push.code != 0 || push.out.toLowerCase(Locale.ROOT).contains("error")) {
+                    emitTweak("frida", "error", "Could not push frida-server to the headset.");
+                    return;
+                }
+            }
+            emitTweak("frida", "working", latestInstalled
+                    ? "Starting Frida Server " + rel.version + "..."
+                    : "Installing and starting Frida Server " + rel.version + "...");
+            AdbResult r = runFridaInstallScript(rel);
+            for (String line : r.out.split("\\r?\\n")) emitLog(line);
+            FridaInfo after = null;
+            try {
+                after = readFridaStatus();
+            } catch (Exception e) {
+                emitLog("Frida status after start: " + e.getMessage());
+            }
+            if (after != null && after.running) {
+                emitFridaStatus(after);
+                return;
+            }
+            adb(8000, "shell", "rm -f " + FRIDA_XZ_REMOTE);
+            String state = after == null ? "unknown" : (after.installed ? "installed but not running" : "not installed");
+            emitTweak("frida", "error", "Frida Server did not start (" + state + "). Check the console log.");
+        } catch (Exception e) {
+            emitTweak("frida", "error", "Frida install error: " + e.getMessage());
+            emitLog("Frida install error: " + e);
+            try {
+                adb(8000, "shell", "rm -f " + FRIDA_XZ_REMOTE);
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private void doStopFrida() {
+        if (!adbConnected()) {
+            emitTweak("frida", "error", "ADB not connected.");
+            return;
+        }
+        if (!rootAvailable()) {
+            emitTweak("frida", "error", "Root is required. Root the headset first.");
+            return;
+        }
+        try {
+            emitTweak("frida", "working", "Stopping Frida Server...");
+            AdbResult r = runRootScript("eureka_frida_stop.sh", readAssetText("frida_stop.sh"), 30000);
+            for (String line : r.out.split("\\r?\\n")) emitLog(line);
+            FridaInfo after = readFridaStatus();
+            if (after.running) {
+                emitTweak("frida", "error", "Frida Server is still running"
+                        + (after.pid.isEmpty() ? "." : " (PID " + after.pid + ")."));
+            } else {
+                emitFridaStatus(after);
+            }
+        } catch (Exception e) {
+            emitTweak("frida", "error", "Frida stop error: " + e.getMessage());
         }
     }
 
@@ -2085,6 +2396,21 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void checkZygisk() {
             exec.submit(MainActivity.this::checkZygiskStatus);
+        }
+
+        @JavascriptInterface
+        public void installFrida() {
+            exec.submit(MainActivity.this::doInstallFrida);
+        }
+
+        @JavascriptInterface
+        public void stopFrida() {
+            exec.submit(MainActivity.this::doStopFrida);
+        }
+
+        @JavascriptInterface
+        public void checkFrida() {
+            exec.submit(MainActivity.this::checkFridaStatus);
         }
 
         @JavascriptInterface

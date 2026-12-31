@@ -7,6 +7,7 @@ Android APK for rooting Meta Quest 3 / Quest 3S with the **Cranberry** runtime-r
 - One-tap **ROOT HEADSET** — runs the KASLR probe, `wq7x_run`, runtime Magisk session and verification.
 - **Console** tab with live root output and a shell command box.
 - **Tweaks** tab: LED colours, live **Unroot**, **Reboot**, root check, **Domain Blocker** (Singularity hosts categories + custom domains, bind-mounted over `/system/etc/hosts`), **OTA Update Blocker** (disables the updater and NUX OTA packages, redirects OTA URLs, turns update preferences off, restricts background access, cancels `update_engine` activity and arms a live guard; when a build marks `com.oculus.updater` platform-protected, it also applies Singularity's package-restrictions disable for the next boot, while the current layers count as active) and **Zygisk** status with a **Fix Zygisk** button (enables Magisk Zygisk, reinitializes the runtime Magisk daemon without replacing its tmpfs, then restarts the VR framework once to load it).
+- **Frida Server** card in Tweaks: downloads the latest Android arm64 `frida-server` release from `frida/frida` (SHA-256 checked against GitHub's digest), installs it to `/data/local/tmp/frida-server`, and starts it on `127.0.0.1:27042`, with Stop and Refresh status controls. From a PC: `adb forward tcp:27042 tcp:27042`, then `frida -H 127.0.0.1:27042`.
 - Live **GitHub update checker** with one-tap download and automatic Android update prompt.
 - Auto-wakes the headset display when the root chain finishes.
 
@@ -30,7 +31,7 @@ or copy the APK to the headset and open it with the package installer.
 2. Open **EureKa.root** on the headset. Payload downloads automatically from GitHub.
 3. Tap **Connect** — Android Settings opens at **Wireless debugging**. Turn it on, open **Pair device with pairing code**, keep that dialog open and return to EureKa.root. The pairing and connect ports are auto-detected; enter the 6-digit code → **Pair + connect**. On later runs, leave the connect port blank and tap **Connect only** (manual ports still override detection).
 4. Tap **ROOT HEADSET**. The display sleeps during the race and wakes when the chain finishes.
-5. After root, try the **Tweaks** tab. **Fix Zygisk** closes EureKA.root while the VR framework restarts (~30 s); root stays active.
+5. After root, try the **Tweaks** tab. **Fix Zygisk** closes EureKA.root while the VR framework restarts (~30 s); root stays active. **Frida Server → Install latest + start** downloads and launches the latest arm64 frida-server.
 
 Supported builds: Quest 3 `eureka` `53145330044500520` · Quest 3S `panther` `4183210031400610` · kernel `5.10.252-ge3ce31dc3774`.
 
