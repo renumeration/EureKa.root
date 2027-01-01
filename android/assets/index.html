@@ -146,7 +146,7 @@
     </nav>
     <div class="side-foot">
       <div class="dev-dot" id="sideDevice">● No device info</div>
-      <div class="ver">v1.60.5</div>
+      <div class="ver">v1.60.6</div>
     </div>
   </aside>
 
@@ -228,7 +228,7 @@
       </div>
       <div class="card about-card" id="rootAppsCard">
         <h3>Root Apps</h3>
-        <div class="msg" style="margin-top:0;">Allow or deny Magisk superuser directly. Eureka writes the policy for the app's UID and verifies Magisk persisted it — use this if Magisk's Superuser screen or VR prompt fails. Changes apply to the app's next root request.</div>
+        <div class="msg" style="margin-top:0;">Allow or deny Magisk superuser directly. Eureka writes the policy for the app's UID, verifies Magisk persisted it, then stops the app so it restarts with the new permission. Use this if Magisk's Superuser screen or VR prompt fails.</div>
         <div class="root-apps-tools">
           <input id="rootAppsSearch" placeholder="Search app, package or UID" spellcheck="false">
           <button class="btn small" id="rootAppsRefreshBtn">Refresh</button>
@@ -498,10 +498,10 @@
       renderRootApps();
       $('rootAppsMsg').textContent = 'Writing superuser policy…';
       $('rootAppsMsg').className = 'msg accent';
-      Android.setRootAppPolicy(a.uid, policy);
+      Android.setRootAppPolicy(a.uid, policy, a.pkg || '');
     };
     if (policy === 2){
-      showConfirm('Allow superuser access?', 'Give ' + name + ' (' + (a.pkg || 'UID ' + a.uid) + ') full root access? Eureka will write Magisk policy UID ' + a.uid + ' and verify it.', doIt);
+      showConfirm('Allow superuser access?', 'Give ' + name + ' (' + (a.pkg || 'UID ' + a.uid) + ') full root access? Eureka will write Magisk policy UID ' + a.uid + ', verify it, and stop the app so it restarts with the new permission.', doIt);
     } else {
       doIt();
     }

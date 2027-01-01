@@ -65,6 +65,7 @@ public class MainActivity extends Activity {
     private static final Pattern INTEGER = Pattern.compile("-?\\d+");
     private static final Pattern PREF_VALUE = Pattern.compile(":\\s*([^\\]\\r\\n]+)");
     private static final Pattern ROOT_POLICY_ROW = Pattern.compile("uid=(\\d+)\\|policy=(\\d+)");
+    private static final Pattern PACKAGE_NAME = Pattern.compile("[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+");
     private static final String[] REMOTE_FILES = {
             "wq7x_run", "wq7x_kprobe", "cranberry_payload.sh", "session.sh",
             "singularity_magisk.sh", "guard.sh", "librootbeer_su.so",
@@ -1025,6 +1026,7 @@ public class MainActivity extends Activity {
         for (ApplicationInfo ai : infos) {
             if ((ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0) continue;
             if (self.equals(ai.packageName)) continue;
+            if ("com.horizonx.magisk".equals(ai.packageName)) continue;
             JSONObject o = new JSONObject();
             o.put("uid", ai.uid);
             o.put("label", String.valueOf(pm.getApplicationLabel(ai)));
@@ -1078,7 +1080,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void doSetRootAppPolicy(int uid, int policy) {
+    private void doSetRootAppPolicy(int uid, int policy, String pkg) {
         if (policy != 1 && policy != 2) {
             emitRootApps("error", "Invalid superuser policy.", null);
             return;
@@ -1098,7 +1100,13 @@ public class MainActivity extends Activity {
                 if (!line.trim().isEmpty()) emitLog(line);
             }
             if (r.out.contains("__HX_ROOT_APPS__=set_ok")) {
-                doCheckRootApps((policy == 2 ? "Superuser allowed" : "Superuser denied") + " for UID " + uid + ".");
+                boolean restart = pkg != null && PACKAGE_NAME.matcher(pkg).matches();
+                if (restart) {
+                    AdbResult stop = adb(15000, "shell", "am force-stop " + pkg);
+                    emitLog("$ am force-stop " + pkg + "\n" + stop.out.trim());
+                }
+                doCheckRootApps((policy == 2 ? "Superuser allowed" : "Superuser denied") + " for UID " + uid
+                        + (restart ? ". " + pkg + " was stopped so it restarts with the new policy." : "."));
             } else {
                 emitRootApps("error", "Superuser change was NOT applied: " + rootAppsReason(r.out), null);
             }
@@ -2585,8 +2593,8 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public void setRootAppPolicy(int uid, int policy) {
-            exec.submit(() -> doSetRootAppPolicy(uid, policy));
+        public void setRootAppPolicy(int uid, int policy, String pkg) {
+            exec.submit(() -> doSetRootAppPolicy(uid, policy, pkg));
         }
 
         @JavascriptInterface

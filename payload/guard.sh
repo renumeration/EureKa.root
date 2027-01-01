@@ -511,6 +511,48 @@ isolated_zygote_pids() {
   done
 }
 
+# Print one PID per distinct non-init mount namespace that belongs to a user
+# app (uid 10000-19999). Apps already running when a zygote is bridged keep
+# their old mount namespace, so they need the /debug_ramdisk bind applied
+# directly; otherwise /system/bin/su is visible but the daemon socket is ENOENT.
+isolated_app_pids() {
+  _g_sia_self=$(readlink /proc/self/ns/mnt 2>/dev/null)
+  _g_sia_seen=" "
+  _g_sia_pids=$("$BB" awk '
+    /^Uid:/ {
+      if ($2 >= 10000 && $2 <= 19999) {
+        split(FILENAME, a, "/")
+        print a[3]
+      }
+    }
+  ' /proc/[0-9]*/status 2>/dev/null)
+  for _g_sia_p in $_g_sia_pids; do
+    case "$_g_sia_p" in ''|*[!0-9]*) continue ;; esac
+    [ -r "/proc/$_g_sia_p/ns/mnt" ] || continue
+    _g_sia_ns=$(readlink "/proc/$_g_sia_p/ns/mnt" 2>/dev/null) || continue
+    [ -n "$_g_sia_ns" ] && [ "$_g_sia_ns" != "$_g_sia_self" ] || continue
+    case "$_g_sia_seen" in *" $_g_sia_ns "*) continue ;; esac
+    _g_sia_seen="$_g_sia_seen$_g_sia_ns "
+    echo "$_g_sia_p"
+  done
+}
+
+# Every namespace that needs the private /debug_ramdisk socket bridge: isolated
+# zygotes (so apps they spawn inherit it) and already-running app processes.
+bridge_target_pids() {
+  _g_bt_self=$(readlink /proc/self/ns/mnt 2>/dev/null)
+  _g_bt_seen=" "
+  for _g_bt_p in $(isolated_zygote_pids) $(isolated_app_pids); do
+    case "$_g_bt_p" in ''|*[!0-9]*) continue ;; esac
+    [ -r "/proc/$_g_bt_p/ns/mnt" ] || continue
+    _g_bt_ns=$(readlink "/proc/$_g_bt_p/ns/mnt" 2>/dev/null) || continue
+    [ -n "$_g_bt_ns" ] && [ "$_g_bt_ns" != "$_g_bt_self" ] || continue
+    case "$_g_bt_seen" in *" $_g_bt_ns "*) continue ;; esac
+    _g_bt_seen="$_g_bt_seen$_g_bt_ns "
+    echo "$_g_bt_p"
+  done
+}
+
 # True when $BRIDGE_DIR has a mount in the given namespace ("self" or a PID).
 # With an empty device argument any mount matches; otherwise only a root tmpfs
 # of the wanted device.
@@ -630,14 +672,15 @@ cleanup_bridge_artifacts() {
   # Re-scan to prove no namespace still mounts the helper path.
   _g_sba_left=$("$BB" awk -v d="$BRIDGE_DIR" '$2 == d { print FILENAME; exit }' /proc/[0-9]*/mounts 2>/dev/null)
   [ -z "$_g_sba_left" ] || return 1
-  for _g_sba_p in $(isolated_zygote_pids); do
+  for _g_sba_p in $(bridge_target_pids); do
     bridge_mount_in_pid "$_g_sba_p" "" && return 1
   done
   return 0
 }
 
-# True when local /debug_ramdisk is clean/private and every isolated zygote
-# already carries the private bridge for the current Magisk tmpfs superblock.
+# True when local /debug_ramdisk is clean/private and every isolated zygote and
+# running app namespace already carries the private bridge for the current
+# Magisk tmpfs superblock.
 debug_ramdisk_bridge_ok() {
   [ -x "$BB" ] || return 1
   _g_sbk_dev=$(magisk_tmpfs_dev)
@@ -647,11 +690,18 @@ debug_ramdisk_bridge_ok() {
   for _g_sbk_p in $(isolated_zygote_pids); do
     zygote_bridge_valid "$_g_sbk_p" "$_g_sbk_dev" || return 1
   done
+  # Running apps need the daemon socket, not necessarily a fully revalidated
+  # mount tree. Keep the steady-state check cheap: if an app's namespace lacks
+  # the socket, install_debug_ramdisk_bridge applies the same private bind and
+  # then runs the full validation.
+  for _g_sbk_p in $(isolated_app_pids); do
+    [ -S "/proc/$_g_sbk_p/root$MAGISKTMP/.magisk/device/socket" ] || return 1
+  done
   return 0
 }
 
 # Idempotently install/refresh the private root tmpfs bind in every isolated
-# zygote namespace. Sets _g_sbr_total/_g_sbr_ok/_g_sbr_changed/_g_sbr_why.
+# zygote and running app namespace. Sets _g_sbr_total/_g_sbr_ok/_g_sbr_changed/_g_sbr_why.
 install_debug_ramdisk_bridge() {
   _g_sbr_total=0; _g_sbr_ok=0; _g_sbr_changed=0; _g_sbr_why=""
   [ -x "$BB" ] || { _g_sbr_why="busybox-missing"; return 1; }
@@ -661,7 +711,7 @@ install_debug_ramdisk_bridge() {
   debug_ramdisk_self_ok || { _g_sbr_why="local-debug-ramdisk-not-clean"; return 1; }
   system_bin_mirror_shared || { _g_sbr_why="system-bin-mirror-not-shared"; return 1; }
   cleanup_bridge_artifacts || { _g_sbr_why="stale-bridge-cleanup-failed"; return 1; }
-  _g_sbr_pids=$(isolated_zygote_pids)
+  _g_sbr_pids=$(bridge_target_pids)
   [ -n "$_g_sbr_pids" ] || return 0
   _g_sbr_need=0
   for _g_sbr_p in $_g_sbr_pids; do
@@ -695,7 +745,7 @@ install_debug_ramdisk_bridge() {
       _g_sbr_wait=$((_g_sbr_wait + 1))
     done
     if [ "$_g_sbr_visible" != 1 ]; then
-      _g_sbr_why="bridge-not-visible-in-zygote-$_g_sbr_p"
+      _g_sbr_why="bridge-not-visible-pid-$_g_sbr_p"
       continue
     fi
     # Remove any leaked child mounts beneath /debug_ramdisk first.
@@ -740,14 +790,14 @@ install_debug_ramdisk_bridge() {
     if zygote_bridge_valid "$_g_sbr_p" "$_g_sbr_dev"; then
       _g_sbr_ok=$((_g_sbr_ok + 1))
     else
-      [ -n "$_g_sbr_why" ] || _g_sbr_why="zygote-$_g_sbr_p-not-configured"
+      [ -n "$_g_sbr_why" ] || _g_sbr_why="pid-$_g_sbr_p-not-configured"
     fi
   done
   if ! cleanup_bridge_artifacts; then
     [ -n "$_g_sbr_why" ] || _g_sbr_why="bridge-cleanup-failed"
     return 1
   fi
-  _g_sbr_pids=$(isolated_zygote_pids)
+  _g_sbr_pids=$(bridge_target_pids)
   _g_sbr_total=0
   _g_sbr_final=0
   for _g_sbr_p in $_g_sbr_pids; do
@@ -889,7 +939,7 @@ bridge_maintenance() {
   # instead of recording a failed install and throttling the first real try.
   system_bin_mirror_shared || return 0
   _g_bm_sig="dev=$(magisk_tmpfs_dev)"
-  for _g_bm_z in $(isolated_zygote_pids); do
+  for _g_bm_z in $(bridge_target_pids); do
     _g_bm_sig="$_g_bm_sig ${_g_bm_z}:$(readlink "/proc/$_g_bm_z/ns/mnt" 2>/dev/null)"
   done
   _g_bm_now=$(date +%s)
@@ -898,7 +948,7 @@ bridge_maintenance() {
     return 0
   fi
   if install_debug_ramdisk_bridge; then
-    log "debug_ramdisk bridge ready (zygotes=$_g_sbr_ok/$_g_sbr_total changed=$_g_sbr_changed) $_g_bm_sig"
+    log "debug_ramdisk bridge ready (targets=$_g_sbr_ok/$_g_sbr_total changed=$_g_sbr_changed) $_g_bm_sig"
     bridge_state=ok
     bridge_fail_reason=""
     bridge_next_try=0
@@ -1351,8 +1401,8 @@ while [ "$(date +%s)" -lt "$END" ]; do
       fi
     fi
 
-    # Runs every tick (not only tick%5) so a new or restarted zygote gets the
-    # bridge on the next guard pass. Healthy checks are read-only and quiet.
+    # Runs every tick and again during the sleep slices below so a new or
+    # restarted zygote/app namespace gets the bridge promptly.
     bridge_maintenance 0
 
     if [ $((tick % 16)) -eq 1 ] && [ -n "$(magiskd_pid)" ]; then
@@ -1372,7 +1422,32 @@ while [ "$(date +%s)" -lt "$END" ]; do
   current=$(cat "$LOCK" 2>/dev/null)
   [ "$current" = "$$" ] || exit 0
 
-  sleep "$IVL"
+  # A fresh zygote (for example after Fix Zygisk reloads the VR framework) must
+  # get the socket bridge before apps launch inside it. Poll the bridge in short
+  # slices during the normal sleep so a new zygote or app namespace is repaired
+  # within seconds rather than waiting up to a full 45s tick.
+  _sleep_left=$IVL
+  while [ "$_sleep_left" -gt 0 ]; do
+    _slice=5
+    if [ $(( $(date +%s) - START )) -lt 180 ]; then
+      _slice=2
+    fi
+    [ "$_sleep_left" -ge "$_slice" ] || _slice=$_sleep_left
+    sleep "$_slice" 2>/dev/null || sleep 1
+    _sleep_left=$((_sleep_left - _slice))
+    current=$(cat "$LOCK" 2>/dev/null)
+    [ "$current" = "$$" ] || exit 0
+    bridge_maintenance 0
+    # Wake immediately for the main loop's restart logic if magiskd died,
+    # instead of waiting out the rest of the 45s tick. Respect the same grace,
+    # stage, and retry gates as that logic so a failed start does not spin.
+    _sleep_now=$(date +%s)
+    if [ -z "$(magiskd_pid)" ] && [ "$_sleep_now" -ge "$magisk_next_try" ] \
+        && [ $((_sleep_now - START)) -gt "$BOOTSTRAP_GRACE" ] && ! stage_active \
+        && [ "$magisk_disabled" != 1 ]; then
+      _sleep_left=0
+    fi
+  done
 done
 
 rm -f "$LOCK" 2>/dev/null
