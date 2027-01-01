@@ -6,6 +6,8 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.database.Cursor;
 import android.net.Uri;
@@ -47,6 +49,7 @@ import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.ArrayDeque;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -61,6 +64,7 @@ public class MainActivity extends Activity {
     private static final String EXPECTED_KERNEL = "5.10.252-ge3ce31dc3774";
     private static final Pattern INTEGER = Pattern.compile("-?\\d+");
     private static final Pattern PREF_VALUE = Pattern.compile(":\\s*([^\\]\\r\\n]+)");
+    private static final Pattern ROOT_POLICY_ROW = Pattern.compile("uid=(\\d+)\\|policy=(\\d+)");
     private static final String[] REMOTE_FILES = {
             "wq7x_run", "wq7x_kprobe", "cranberry_payload.sh", "session.sh",
             "singularity_magisk.sh", "guard.sh", "librootbeer_su.so",
@@ -964,9 +968,148 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void emitRootApps(String state, String text, JSONArray apps) {
+        try {
+            JSONObject o = new JSONObject();
+            o.put("type", "rootapps");
+            o.put("state", state);
+            o.put("text", text == null ? "" : text);
+            if (apps != null) o.put("apps", apps);
+            emit(o);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static String rootAppsReason(String out) {
+        String reason = "";
+        for (String line : out.split("\\r?\\n")) {
+            if (line.startsWith("REASON=")) reason = line.substring(7).trim();
+        }
+        switch (reason) {
+            case "no_root":
+                return "Root is required. Root the headset first.";
+            case "magisk_missing":
+                return "Magisk binary was not found for this boot. Root the headset first.";
+            case "magiskd_down":
+                return "magiskd is not running. Root the headset first.";
+            case "magiskd_error":
+                return "Could not query Magisk policies; magiskd is not responding.";
+            case "policy_not_persisted":
+                return "Magisk did not persist the policy write. Tap Fix Zygisk or re-root, then retry.";
+            case "bad_uid":
+            case "bad_policy":
+            case "bad_operation":
+                return "The policy request was malformed.";
+            default:
+                return reason.isEmpty() ? "Magisk did not accept the policy command." : "Magisk returned: " + reason;
+        }
+    }
+
+    private static Map<Integer, Integer> parseRootPolicies(String out) {
+        Map<Integer, Integer> policies = new HashMap<>();
+        Matcher m = ROOT_POLICY_ROW.matcher(out);
+        while (m.find()) {
+            try {
+                policies.put(Integer.parseInt(m.group(1)), Integer.parseInt(m.group(2)));
+            } catch (Exception ignored) {
+            }
+        }
+        return policies;
+    }
+
+    private JSONArray buildRootAppsJson(Map<Integer, Integer> policies) throws Exception {
+        PackageManager pm = getPackageManager();
+        List<ApplicationInfo> infos = pm.getInstalledApplications(0);
+        List<JSONObject> rows = new ArrayList<>();
+        String self = getPackageName();
+        for (ApplicationInfo ai : infos) {
+            if ((ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0) continue;
+            if (self.equals(ai.packageName)) continue;
+            JSONObject o = new JSONObject();
+            o.put("uid", ai.uid);
+            o.put("label", String.valueOf(pm.getApplicationLabel(ai)));
+            o.put("pkg", ai.packageName == null ? "" : ai.packageName);
+            Integer policy = policies.get(ai.uid);
+            o.put("policy", policy == null ? 0 : policy);
+            rows.add(o);
+        }
+        rows.sort((a, b) -> {
+            int c = a.optString("label").toLowerCase(Locale.ROOT)
+                    .compareTo(b.optString("label").toLowerCase(Locale.ROOT));
+            if (c != 0) return c;
+            return a.optString("pkg").compareTo(b.optString("pkg"));
+        });
+        JSONArray arr = new JSONArray();
+        for (JSONObject row : rows) arr.put(row);
+        return arr;
+    }
+
+    private void doCheckRootApps() {
+        doCheckRootApps("");
+    }
+
+    private void doCheckRootApps(String note) {
+        if (!adbConnected()) {
+            emitRootApps("error", "ADB not connected. Connect first.", null);
+            return;
+        }
+        if (!rootAvailable()) {
+            emitRootApps("error", "Root is required. Root the headset first.", null);
+            return;
+        }
+        emitRootApps("working", "Loading installed apps and Magisk policies...", null);
+        try {
+            AdbResult r = runRootScript("eureka_root_apps.sh", readAssetText("root_apps.sh"), 30000, "list");
+            if (!r.out.contains("__HX_ROOT_APPS__=list_ok")) {
+                emitRootApps("error", "Could not read Magisk policies: " + rootAppsReason(r.out), null);
+                return;
+            }
+            JSONArray apps = buildRootAppsJson(parseRootPolicies(r.out));
+            int allowed = 0;
+            for (int i = 0; i < apps.length(); i++) {
+                JSONObject o = apps.optJSONObject(i);
+                if (o != null && o.optInt("policy", 0) == 2) allowed++;
+            }
+            String text = (note == null || note.isEmpty() ? "" : note + " ")
+                    + "Loaded " + apps.length() + " apps — " + allowed + " allowed.";
+            emitRootApps("loaded", text, apps);
+        } catch (Exception e) {
+            emitRootApps("error", "Root apps error: " + e.getMessage(), null);
+        }
+    }
+
+    private void doSetRootAppPolicy(int uid, int policy) {
+        if (policy != 1 && policy != 2) {
+            emitRootApps("error", "Invalid superuser policy.", null);
+            return;
+        }
+        if (!adbConnected()) {
+            emitRootApps("error", "ADB not connected. Connect first.", null);
+            return;
+        }
+        if (!rootAvailable()) {
+            emitRootApps("error", "Root is required. Root the headset first.", null);
+            return;
+        }
+        emitRootApps("working", "Writing superuser policy for UID " + uid + "...", null);
+        try {
+            AdbResult r = runRootScript("eureka_root_apps.sh", readAssetText("root_apps.sh"), 30000, "set " + uid + " " + policy);
+            for (String line : r.out.split("\\r?\\n")) {
+                if (!line.trim().isEmpty()) emitLog(line);
+            }
+            if (r.out.contains("__HX_ROOT_APPS__=set_ok")) {
+                doCheckRootApps((policy == 2 ? "Superuser allowed" : "Superuser denied") + " for UID " + uid + ".");
+            } else {
+                emitRootApps("error", "Superuser change was NOT applied: " + rootAppsReason(r.out), null);
+            }
+        } catch (Exception e) {
+            emitRootApps("error", "Root apps error: " + e.getMessage(), null);
+        }
+    }
+
     private boolean ensureRemotePayloadFile(String localName, String remote) throws IOException {
-        AdbResult chk = adb(10000, "shell", "test -f " + remote + " && echo HX_FILE_OK");
-        if (chk.out.contains("HX_FILE_OK")) return true;
+        // Always push the staged file: a copy left in /data/local/tmp by an
+        // earlier root session can be older than the app's bundled guard.
         File f = new File(payloadDir, localName);
         if (!f.isFile() || f.length() <= 0) {
             Profile p = profile();
@@ -1932,19 +2075,24 @@ public class MainActivity extends Activity {
     }
 
     private AdbResult runScript(String name, String script, boolean asRoot, long timeoutMs) throws IOException {
+        return runScript(name, script, asRoot, timeoutMs, "");
+    }
+
+    private AdbResult runScript(String name, String script, boolean asRoot, long timeoutMs, String args) throws IOException {
         File f = stageLocalScript(name, script);
         String remote = "/data/local/tmp/" + name;
         AdbResult p = adb(20000, "push", f.getAbsolutePath(), remote);
         if (p.code != 0) throw new IOException("adb push failed for " + name);
+        String argPart = (args == null || args.isEmpty()) ? "" : " " + args;
         AdbResult r;
         if (asRoot) {
-            r = adb(timeoutMs, "shell", "su -c 'sh " + remote + "'");
+            r = adb(timeoutMs, "shell", "su -c 'sh " + remote + argPart + "'");
             if (!r.out.contains("__HX_")) {
-                AdbResult r2 = adb(timeoutMs, "shell", "au -c 'sh " + remote + "'");
+                AdbResult r2 = adb(timeoutMs, "shell", "au -c 'sh " + remote + argPart + "'");
                 if (r2.out.contains("__HX_")) r = r2;
             }
         } else {
-            r = adb(timeoutMs, "shell", "sh " + remote);
+            r = adb(timeoutMs, "shell", "sh " + remote + argPart);
         }
         adb(8000, "shell", "rm -f " + remote);
         return r;
@@ -1952,6 +2100,10 @@ public class MainActivity extends Activity {
 
     private AdbResult runRootScript(String name, String script, long timeoutMs) throws IOException {
         return runScript(name, script, true, timeoutMs);
+    }
+
+    private AdbResult runRootScript(String name, String script, long timeoutMs, String args) throws IOException {
+        return runScript(name, script, true, timeoutMs, args);
     }
 
     private AdbResult runShellScript(String name, String script, long timeoutMs) throws IOException {
@@ -2425,6 +2577,16 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void checkZygisk() {
             exec.submit(MainActivity.this::checkZygiskStatus);
+        }
+
+        @JavascriptInterface
+        public void checkRootApps() {
+            exec.submit(() -> doCheckRootApps());
+        }
+
+        @JavascriptInterface
+        public void setRootAppPolicy(int uid, int policy) {
+            exec.submit(() -> doSetRootAppPolicy(uid, policy));
         }
 
         @JavascriptInterface

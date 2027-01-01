@@ -68,6 +68,22 @@
   .pill-row{display:flex; gap:10px; flex-wrap:wrap; margin-top:8px;}
   .pill{height:42px; border:1px solid var(--border); border-radius:8px; background:var(--card2); color:var(--text); padding:0 16px; font-size:13px; font-weight:700; cursor:pointer;}
   .pill:active,.btn:active,.connect-btn:active{transform:scale(.98);}
+  .root-apps-tools{display:flex; align-items:center; gap:8px; margin:10px 0 4px; flex-wrap:wrap;}
+  .root-apps-tools input{flex:1; min-width:180px; height:38px; border-radius:7px; border:1px solid #3a3c4d; background:var(--input); color:var(--text); padding:0 12px; font-size:13px; outline:none;}
+  .root-apps-tools input:focus{border-color:var(--accent);}
+  .root-app-list{max-height:380px; overflow:auto; margin-top:6px; border-top:1px solid var(--border);}
+  .root-app-row{display:flex; align-items:center; gap:10px; padding:10px 2px; border-bottom:1px solid var(--border); flex-wrap:wrap;}
+  .root-app-info{min-width:140px; flex:1; overflow-wrap:anywhere;}
+  .root-app-name{font-size:14px; font-weight:700;}
+  .root-app-pkg{font-size:11.5px; color:var(--muted); margin-top:2px;}
+  .root-app-state{font-size:10.5px; font-weight:800; letter-spacing:.3px; padding:4px 7px; border-radius:5px; background:var(--card2); color:var(--muted); white-space:nowrap;}
+  .root-app-state.allowed{background:var(--green); color:#fff;}
+  .root-app-state.restricted{background:var(--amber); color:#111;}
+  .root-app-actions{display:flex; gap:6px; flex:0 0 auto;}
+  .root-app-actions .btn{height:34px; padding:0 12px; font-size:12px;}
+  .root-app-actions .btn.allow{background:#1d4b34; color:#d7ffe7;}
+  .root-app-actions .btn.deny{background:#4a2228; color:#ffd7d7;}
+  .root-app-actions .btn:disabled{opacity:.45;}
   .domain-cat{display:flex; align-items:center; gap:8px; font-size:13px; color:#c9cbdc; padding:4px 0;}
   .domain-cat input{width:18px; height:18px; accent-color:var(--accent);}
   .card textarea{width:100%; background:var(--input); color:var(--text); border:1px solid #3a3c4d; border-radius:7px; padding:8px 10px; font-size:13px; font-family:inherit; outline:none; resize:vertical;}
@@ -130,7 +146,7 @@
     </nav>
     <div class="side-foot">
       <div class="dev-dot" id="sideDevice">● No device info</div>
-      <div class="ver">v1.60.4</div>
+      <div class="ver">v1.60.5</div>
     </div>
   </aside>
 
@@ -209,6 +225,16 @@
           <button class="btn small" id="otaRefreshBtn">Refresh status</button>
         </div>
         <div class="msg" id="otaMsg">Checking…</div>
+      </div>
+      <div class="card about-card" id="rootAppsCard">
+        <h3>Root Apps</h3>
+        <div class="msg" style="margin-top:0;">Allow or deny Magisk superuser directly. Eureka writes the policy for the app's UID and verifies Magisk persisted it — use this if Magisk's Superuser screen or VR prompt fails. Changes apply to the app's next root request.</div>
+        <div class="root-apps-tools">
+          <input id="rootAppsSearch" placeholder="Search app, package or UID" spellcheck="false">
+          <button class="btn small" id="rootAppsRefreshBtn">Refresh</button>
+        </div>
+        <div class="msg" id="rootAppsMsg">Open this tab after rooting to load apps.</div>
+        <div class="root-app-list" id="rootAppsList"></div>
       </div>
       <div class="card about-card">
         <h3>Zygisk</h3>
@@ -333,7 +359,7 @@
 
 <script>
 (function(){
-  const S = { device:null, adb:'disconnected', adbports:null, payload:'checking', root:'unchecked', selinux:'', rootRunning:false, zygisk:'unchecked', frida:'unchecked', logs:[], update:null };
+  const S = { device:null, adb:'disconnected', adbports:null, payload:'checking', root:'unchecked', selinux:'', rootRunning:false, zygisk:'unchecked', frida:'unchecked', rootApps:{loaded:false, apps:[], working:false}, logs:[], update:null };
   const $ = id => document.getElementById(id);
   const pages = { dashboard:'Dashboard', console:'Console', tweaks:'Tweaks', about:'About' };
   const DOMAIN_CAT_WARNINGS = {
@@ -347,7 +373,7 @@
     document.querySelectorAll('.page').forEach(p => p.classList.toggle('active', p.id === 'page-' + name));
     $('pageTitle').textContent = pages[name];
     if (name === 'tweaks' && typeof Android !== 'undefined') {
-      try { Android.checkDomainBlock(); Android.checkOtaBlock(); Android.checkZygisk(); Android.checkFrida(); } catch(e) {}
+      try { Android.checkDomainBlock(); Android.checkOtaBlock(); Android.checkZygisk(); Android.checkFrida(); Android.checkRootApps(); } catch(e) {}
     }
   }
   document.querySelectorAll('.nav-btn').forEach(b => b.addEventListener('click', () => setPage(b.dataset.page)));
@@ -456,6 +482,59 @@
     const ub = $('unrootBtn'); if (ub) ub.disabled = S.rootRunning;
     const ubt = $('unrootBtnTweaks'); if (ubt) ubt.disabled = S.rootRunning;
     renderDevice();
+  }
+
+  function rootAppsStatus(policy){
+    if (policy === 2) return { text:'Allowed', cls:' allowed' };
+    if (policy === 1) return { text:'Denied', cls:'' };
+    if (policy === 3) return { text:'Restricted', cls:' restricted' };
+    return { text:'Not set', cls:'' };
+  }
+  function askRootPolicy(a, policy){
+    if (S.rootApps.working || typeof Android === 'undefined') return;
+    const name = a.label || a.pkg || ('UID ' + a.uid);
+    const doIt = () => {
+      S.rootApps.working = true;
+      renderRootApps();
+      $('rootAppsMsg').textContent = 'Writing superuser policy…';
+      $('rootAppsMsg').className = 'msg accent';
+      Android.setRootAppPolicy(a.uid, policy);
+    };
+    if (policy === 2){
+      showConfirm('Allow superuser access?', 'Give ' + name + ' (' + (a.pkg || 'UID ' + a.uid) + ') full root access? Eureka will write Magisk policy UID ' + a.uid + ' and verify it.', doIt);
+    } else {
+      doIt();
+    }
+  }
+  function renderRootApps(){
+    const list = $('rootAppsList'); if (!list) return;
+    list.textContent = '';
+    if (!S.rootApps.loaded) return;
+    const q = ($('rootAppsSearch').value || '').trim().toLowerCase();
+    const apps = S.rootApps.apps.filter(a => {
+      if (!q) return true;
+      return String(a.label || '').toLowerCase().includes(q) || String(a.pkg || '').toLowerCase().includes(q) || String(a.uid).includes(q);
+    });
+    if (!apps.length){
+      const empty = document.createElement('div'); empty.className = 'msg';
+      empty.textContent = S.rootApps.apps.length ? 'No matching apps.' : 'No installed user apps found.';
+      list.appendChild(empty); return;
+    }
+    for (const a of apps){
+      const row = document.createElement('div'); row.className = 'root-app-row';
+      const info = document.createElement('div'); info.className = 'root-app-info';
+      const name = document.createElement('div'); name.className = 'root-app-name'; name.textContent = a.label || a.pkg || ('UID ' + a.uid);
+      const pkg = document.createElement('div'); pkg.className = 'root-app-pkg'; pkg.textContent = (a.pkg || '') + ' · UID ' + a.uid;
+      info.appendChild(name); info.appendChild(pkg);
+      const policy = Number(a.policy) || 0;
+      const st = rootAppsStatus(policy);
+      const state = document.createElement('span'); state.className = 'root-app-state' + st.cls; state.textContent = st.text;
+      const actions = document.createElement('div'); actions.className = 'root-app-actions';
+      const allow = document.createElement('button'); allow.className = 'btn small allow'; allow.textContent = 'Allow'; allow.disabled = S.rootApps.working || policy === 2; allow.addEventListener('click', () => askRootPolicy(a, 2));
+      const deny = document.createElement('button'); deny.className = 'btn small deny'; deny.textContent = 'Deny'; deny.disabled = S.rootApps.working || policy === 1; deny.addEventListener('click', () => askRootPolicy(a, 1));
+      actions.appendChild(allow); actions.appendChild(deny);
+      row.appendChild(info); row.appendChild(state); row.appendChild(actions); list.appendChild(row);
+    }
   }
 
   window.eurekaEvent = function(ev){
@@ -581,6 +660,20 @@
       }
       const fb = $('fridaInstallBtn'); if (fb) fb.disabled = ev.state === 'working';
       const sb = $('fridaStopBtn'); if (sb) sb.disabled = ev.state === 'working';
+    }
+    else if (ev.type === 'rootapps'){
+      S.rootApps.working = ev.state === 'working';
+      if (ev.state === 'loaded' && Array.isArray(ev.apps)){
+        S.rootApps.apps = ev.apps;
+        S.rootApps.loaded = true;
+      }
+      const rm = $('rootAppsMsg');
+      if (rm){
+        rm.textContent = ev.text || '';
+        rm.className = 'msg' + (ev.state === 'loaded' ? ' green' : ev.state === 'error' ? ' red' : ev.state === 'working' ? ' accent' : ' amber');
+      }
+      const rb = $('rootAppsRefreshBtn'); if (rb) rb.disabled = ev.state === 'working';
+      renderRootApps();
     }
     renderRoot();
   };
@@ -776,6 +869,13 @@
     $('fridaMsg').className = 'msg accent';
     Android.checkFrida();
   });
+  $('rootAppsRefreshBtn').addEventListener('click', () => {
+    if (typeof Android === 'undefined') return;
+    $('rootAppsMsg').textContent = 'Loading installed apps and Magisk policies…';
+    $('rootAppsMsg').className = 'msg accent';
+    Android.checkRootApps();
+  });
+  $('rootAppsSearch').addEventListener('input', renderRootApps);
   $('clearLogBtn').addEventListener('click', () => { S.logs = []; $('consoleBox').textContent = ''; });
   $('copyLogBtn').addEventListener('click', () => { try { navigator.clipboard.writeText($('consoleBox').textContent); } catch(e){} });
 
