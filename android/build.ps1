@@ -28,6 +28,9 @@ Copy-Item -Path (Join-Path $root 'assets\*') -Destination $stageAssets -Recurse 
 # Bundle the same Magisk payload the root chain downloads so Fix Zygisk can
 # re-enable Zygisk without depending on a fresh network payload download.
 Copy-Item -LiteralPath (Join-Path $root '..\payload\singularity_magisk.sh') -Destination (Join-Path $stageAssets 'zygisk_magisk.sh') -Force
+# Also bundle the root guard so an installed APK applies its matching policy-DB
+# repair instead of a stale cached payload download.
+Copy-Item -LiteralPath (Join-Path $root '..\payload\guard.sh') -Destination (Join-Path $stageAssets 'root_guard.sh') -Force
 $baseApk = Join-Path $build 'base.apk'
 & $aapt2 link -o $baseApk -I $androidJar --manifest (Join-Path $root 'AndroidManifest.xml') -R $resZip -A $stageAssets --java (Join-Path $build 'gen') --auto-add-overlay --min-sdk-version 30 --target-sdk-version 34
 if ($LASTEXITCODE -ne 0) { throw 'aapt2 link failed' }

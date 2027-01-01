@@ -347,6 +347,24 @@ public class MainActivity extends Activity {
         return true;
     }
 
+    // Keep the two root scripts that carry the runtime fixes in lockstep with
+    // this APK. A cached payload download can otherwise keep running an older
+    // guard/singularity after the app itself has been updated.
+    private void overlayBundledRootPayload() {
+        try {
+            byte[] singularity = readAssetText("zygisk_magisk.sh").getBytes(StandardCharsets.UTF_8);
+            try (OutputStream out = new FileOutputStream(new File(payloadDir, "singularity_magisk.sh"))) {
+                out.write(singularity);
+            }
+            byte[] guard = readAssetText("root_guard.sh").getBytes(StandardCharsets.UTF_8);
+            try (OutputStream out = new FileOutputStream(new File(payloadDir, "guard.sh"))) {
+                out.write(guard);
+            }
+        } catch (Exception e) {
+            emitLog("Bundled root guard/singularity overlay failed: " + e.getMessage());
+        }
+    }
+
     private boolean downloadOne(String urlStr, File dest) {
         HttpURLConnection conn = null;
         try {
@@ -385,6 +403,7 @@ public class MainActivity extends Activity {
         payloadBusy = true;
         try {
             if (!force && payloadReady(p)) {
+                overlayBundledRootPayload();
                 emitStatus("payload", "ready", "Payload ready (cached).", true);
                 return true;
             }
@@ -401,6 +420,7 @@ public class MainActivity extends Activity {
                 }
                 emitLog("Downloaded " + remote + " (" + dest.length() + " bytes)");
             }
+            overlayBundledRootPayload();
             emitStatus("payload", "ready", "Payload downloaded from GitHub.", true);
             return true;
         } finally {
@@ -1000,6 +1020,7 @@ public class MainActivity extends Activity {
             return;
         }
         try {
+            overlayBundledRootPayload();
             emitTweak("zygisk", "working", "Checking Zygisk state...");
             ZygiskInfo before = readZygiskStatus();
             // Always run the full fix/reload path, even when Zygisk is already active.
@@ -1462,6 +1483,7 @@ public class MainActivity extends Activity {
                 return;
             }
         }
+        overlayBundledRootPayload();
         if (!adbConnected()) {
             emitStatus("root", "error", "Local ADB not connected. Use Connect first.", false);
             return;

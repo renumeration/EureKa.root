@@ -93,6 +93,28 @@ wait_magiskd() {
   return 1
 }
 
+# `magisk --sqlite` exits 0 even when SQLite rejects the statement; the daemon
+# only logs the error. Never treat the CLI's exit status as proof that a write
+# landed. Write a per-run sentinel, read it back, require an exact match, then
+# clean it up. A read-only magisk.db handle (restorecon() chmods the file to
+# 0000 while the daemon is starting) makes INSERT and DELETE silent no-ops
+# while SELECT still works - that is the "grants do not stick" failure.
+db_write_probe() {
+  _dbp_bin=${1:-}
+  [ -n "$_dbp_bin" ] && [ -x "$_dbp_bin" ] || return 1
+  chmod 600 "$SECURE_DIR/magisk.db" 2>/dev/null
+  _dbp_token="$(( $(date +%s) * 1000 + ($$ % 1000) ))"
+  timeout -k 2 8 "$_dbp_bin" --sqlite \
+    "INSERT OR REPLACE INTO settings(key,value) VALUES('eureka_db_probe','$_dbp_token')" \
+    >/dev/null 2>&1
+  _dbp_seen=$(timeout -k 2 8 "$_dbp_bin" --sqlite \
+    "SELECT value FROM settings WHERE key='eureka_db_probe'" 2>/dev/null |
+    sed -n 's/^value=//p' | head -n 1)
+  timeout -k 2 8 "$_dbp_bin" --sqlite \
+    "DELETE FROM settings WHERE key='eureka_db_probe'" >/dev/null 2>&1
+  [ -n "$_dbp_seen" ] && [ "$_dbp_seen" = "$_dbp_token" ]
+}
+
 # The exploit execs this payload in u:r:kernel:s0. servicemanager cached
 # enforcing=1 at boot and was never notified when the exploit flipped the
 # kernel flag by a memory write, so it still refuses package-service lookups
@@ -1018,24 +1040,12 @@ if pgrep -x magiskd >/dev/null 2>&1; then
     done
   fi
   # A SELECT succeeds on a 0000/read-only database, which is exactly the
-  # "grants do not stick" failure. Prove a write transaction instead, then
-  # remove the sentinel so no user-visible setting is left behind.
-  if ! timeout -k 2 8 "$MAGISKTMP/magisk64" --sqlite \
-      "INSERT OR REPLACE INTO settings(key,value) VALUES('rootbeer_health','1')" \
-      >/dev/null 2>&1; then
-    # A live daemon can hold the DB briefly; one retry distinguishes a busy
-    # lock from the persistent read-only handle this check exists to catch.
+  # "grants do not stick" failure. The CLI exits 0 even when SQLite rejects a
+  # write, so prove persistence by reading a sentinel back instead of trusting
+  # the exit status. Retry once in case a live daemon briefly holds the DB.
+  if ! db_write_probe "$MAGISKTMP/magisk64"; then
     sleep 1
-    timeout -k 2 8 "$MAGISKTMP/magisk64" --sqlite \
-      "INSERT OR REPLACE INTO settings(key,value) VALUES('rootbeer_health','1')" \
-      >/dev/null 2>&1 || healthy=0
-  fi
-  if ! timeout -k 2 8 "$MAGISKTMP/magisk64" --sqlite \
-      "DELETE FROM settings WHERE key='rootbeer_health'" >/dev/null 2>&1; then
-    sleep 1
-    timeout -k 2 8 "$MAGISKTMP/magisk64" --sqlite \
-      "DELETE FROM settings WHERE key='rootbeer_health'" \
-      >/dev/null 2>&1 || healthy=0
+    db_write_probe "$MAGISKTMP/magisk64" || healthy=0
   fi
 
   # Mount health: /debug_ramdisk must stay a private mountpoint, no stale
@@ -1151,6 +1161,35 @@ if pgrep -x magiskd >/dev/null 2>&1; then
       stage_end
     fi
     wait_magiskd || die daemon "magiskd not running after zygisk post-fs-data: $(head -c 200 /data/local/tmp/sl_pfd_err 2>/dev/null)"
+    # post-fs-data's restorecon() may have chmodded magisk.db to 0000 after the
+    # daemon opened it, leaving a read-only DB handle. Magisk's own sqlite CLI
+    # exits 0 on that failure, so verify the write persisted and repair once.
+    chmod 600 "$SECURE_DIR/magisk.db" 2>/dev/null
+    if ! db_write_probe "$MAGISKTMP/magisk64"; then
+      log "WARNING: magisk.db write did not persist after Zygisk post-fs-data; restarting magiskd"
+      stage_begin
+      for p in $(pgrep -x magiskd); do kill -9 "$p" 2>/dev/null; done
+      sleep 1
+      restage_stub_apk
+      chmod 600 "$SECURE_DIR/magisk.db" 2>/dev/null
+      make_debug_ramdisk_private || log "WARNING: could not make $MAGISKTMP private before Zygisk DB repair"
+      repair_system_ext_bin || log "WARNING: /system_ext/bin repair before Zygisk DB repair failed"
+      fresh_worker_tmpfs || log "WARNING: worker tmpfs setup failed before Zygisk DB repair"
+      "$MAGISKTMP/magisk64" --daemon </dev/null >/dev/null 2>&1 &
+      wait_magiskd || die daemon "magiskd did not start for Zygisk DB repair"
+      "$MAGISKTMP/magisk64" --sqlite "INSERT OR REPLACE INTO settings(key,value) VALUES('zygisk',1)" >/dev/null 2>&1
+      "$MAGISKTMP/magisk64" --post-fs-data 2>>/data/local/tmp/sl_pfd_err
+      repair_system_ext_bin || log "WARNING: /system_ext/bin repair after Zygisk DB repair failed"
+      cleanup_runtime_mounts
+      sweep_worker_leaks
+      stage_end
+      chmod 600 "$SECURE_DIR/magisk.db" 2>/dev/null
+      if db_write_probe "$MAGISKTMP/magisk64"; then
+        log "magisk.db writable after Zygisk DB repair"
+      else
+        log "WARNING: magisk.db still not writable after Zygisk DB repair"
+      fi
+    fi
     "$MAGISKTMP/magisk64" --sqlite "INSERT OR REPLACE INTO policies(uid,policy,until,logging,notification) VALUES(2000,2,0,0,0)" >/dev/null 2>&1 || true
     "$MAGISKTMP/magisk64" --sqlite "INSERT OR REPLACE INTO settings(key,value) VALUES('bootloop',0)" >/dev/null 2>&1 || true
     "$MAGISKTMP/magisk64" --service 2>/dev/null || log "WARNING: --service returned nonzero"
@@ -1572,39 +1611,42 @@ else
 fi
 
 # Magisk's restorecon() deliberately chmods magisk.db to 0000, so magiskd can
-# otherwise end up holding a read-only DB handle: SELECTs work but Superuser
-# grants/removals silently fail to persist. The current fake
-# cred has CAP_DAC_OVERRIDE, but keep this guard for capability-limited roots.
-# The DB still lives in 0700 /data/adb, so re-exposing it to root only is safe.
-# Probe a real write (a 1-row sentinel) and restart the daemon once if the
-# handle is read-only.
-chmod 600 "$SECURE_DIR/magisk.db" 2>/dev/null
-"$MAGISK" --sqlite 'SELECT count(*) FROM policies' >/dev/null 2>&1
-"$MAGISK" --sqlite 'INSERT OR REPLACE INTO policies(uid,policy,until,logging,notification) VALUES(2147483647,2,0,1,0)' >/dev/null 2>&1
-dbprobe=$("$MAGISK" --sqlite 'SELECT uid FROM policies WHERE uid=2147483647' 2>/dev/null)
-"$MAGISK" --sqlite 'DELETE FROM policies WHERE uid=2147483647' >/dev/null 2>&1
-case "$dbprobe" in
-  *2147483647*) log "magisk.db writable" ;;
-  *)
-    log "WARNING: magisk.db not writable; restarting magiskd with a readable DB"
-    stage_begin
-    for p in $(pgrep -x magiskd); do kill -9 "$p" 2>/dev/null; done
-    sleep 1
-    make_debug_ramdisk_private || true
-    repair_system_ext_bin || log "WARNING: /system_ext/bin repair before dbprobe restart failed"
-    restage_stub_apk
-    chmod 600 "$SECURE_DIR/magisk.db" 2>/dev/null
-    fresh_worker_tmpfs || log "WARNING: worker tmpfs setup failed before dbprobe restart"
-    "$MAGISK" --post-fs-data 2>>/data/local/tmp/sl_pfd_err
-    repair_system_ext_bin || log "WARNING: /system_ext/bin repair after dbprobe restart failed"
-    cleanup_runtime_mounts
-    sweep_worker_leaks
-    debug_ramdisk_privacy_ok || log "WARNING: /debug_ramdisk privacy check failed after dbprobe restart ($_dp_why)"
-    stage_end
-    chmod 600 "$SECURE_DIR/magisk.db" 2>/dev/null
-    "$MAGISK" --sqlite 'SELECT count(*) FROM policies' >/dev/null 2>&1
-    ;;
-esac
+# end up holding a read-only DB handle: SELECTs work but Superuser
+# grants/removals silently fail to persist. `magisk --sqlite` still exits 0
+# when SQLite rejects a write, so verify a real write by reading the sentinel
+# back and restart the daemon once if the handle is read-only.
+if db_write_probe "$MAGISK"; then
+  log "magisk.db writable"
+else
+  log "WARNING: magisk.db write did not persist; restarting magiskd with a writable DB handle"
+  stage_begin
+  for p in $(pgrep -x magiskd); do kill -9 "$p" 2>/dev/null; done
+  sleep 1
+  make_debug_ramdisk_private || true
+  repair_system_ext_bin || log "WARNING: /system_ext/bin repair before dbprobe restart failed"
+  restage_stub_apk
+  chmod 600 "$SECURE_DIR/magisk.db" 2>/dev/null
+  fresh_worker_tmpfs || log "WARNING: worker tmpfs setup failed before dbprobe restart"
+  "$MAGISK" --daemon </dev/null >/dev/null 2>&1 &
+  wait_magiskd || log "WARNING: magiskd did not start for dbprobe restart"
+  if [ "$ZYG_WANT" = 1 ]; then
+    "$MAGISK" --sqlite "INSERT OR REPLACE INTO settings(key,value) VALUES('zygisk',1)" >/dev/null 2>&1
+  else
+    "$MAGISK" --sqlite "INSERT OR REPLACE INTO settings(key,value) VALUES('zygisk',0)" >/dev/null 2>&1
+  fi
+  "$MAGISK" --post-fs-data 2>>/data/local/tmp/sl_pfd_err
+  repair_system_ext_bin || log "WARNING: /system_ext/bin repair after dbprobe restart failed"
+  cleanup_runtime_mounts
+  sweep_worker_leaks
+  debug_ramdisk_privacy_ok || log "WARNING: /debug_ramdisk privacy check failed after dbprobe restart ($_dp_why)"
+  stage_end
+  chmod 600 "$SECURE_DIR/magisk.db" 2>/dev/null
+  if db_write_probe "$MAGISK"; then
+    log "magisk.db writable after restart"
+  else
+    log "WARNING: magisk.db still not writable after restart"
+  fi
+fi
 
 # Keep adb-shell su working without a prompt so the host can verify root.
 # Applications still follow the seeded Magisk policy (the manager is allowed).

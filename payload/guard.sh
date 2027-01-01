@@ -1066,19 +1066,35 @@ start_magiskd() {
   return 1
 }
 
-# A live PID is not a working daemon. A magiskd that is deadlocked in its
-# prompt/FIFO path still owns the PID and keeps the mirror check failing, so a
-# bounded SQLite write round-trip is used to tell "running" from "responsive"
-# and to catch a read-only 0000 magisk.db handle.
-magisk_healthy() {
+# `magisk --sqlite` exits 0 even when SQLite rejects the write, so an INSERT's
+# status proves nothing. Verify persistence by reading a per-run token back;
+# only an exact match means policy grants can stick. The sentinel is removed
+# afterward so it never becomes a visible setting.
+magisk_db_writable() {
   bin=$(magisk64_bin)
   [ -n "$bin" ] || return 1
   repair_db_perms
+  _g_dbv="$(( $(date +%s) * 1000 + ($$ % 1000) ))"
   timeout -k 2 8 "$bin" --sqlite \
-    "INSERT OR REPLACE INTO settings(key,value) VALUES('rootbeer_health','1')" \
-    >/dev/null 2>&1 || return 1
+    "INSERT OR REPLACE INTO settings(key,value) VALUES('rootbeer_health','$_g_dbv')" \
+    >/dev/null 2>&1
+  _g_dbr=$(timeout -k 2 8 "$bin" --sqlite \
+    "SELECT value FROM settings WHERE key='rootbeer_health'" 2>/dev/null |
+    sed -n 's/^value=//p' | head -n 1)
   timeout -k 2 8 "$bin" --sqlite \
     "DELETE FROM settings WHERE key='rootbeer_health'" >/dev/null 2>&1
+  [ -n "$_g_dbr" ] && [ "$_g_dbr" = "$_g_dbv" ]
+}
+
+# A live PID is not a working daemon. A magiskd that is deadlocked in its
+# prompt/FIFO path or holds a read-only 0000 magisk.db handle still owns the
+# PID and answers SELECTs. Return 2 when the DB write round-trip does not
+# persist so the caller can restart magiskd immediately.
+magisk_healthy() {
+  bin=$(magisk64_bin)
+  [ -n "$bin" ] || return 1
+  magisk_db_writable || return 2
+  return 0
 }
 
 # A mirror is only usable when magiskd is alive, /system/bin is a tmpfs mirror,
@@ -1270,19 +1286,36 @@ while [ "$(date +%s)" -lt "$END" ]; do
       if magisk_healthy; then
         magisk_fail=0
       else
+        mh_rc=$?
         magisk_fail=$((magisk_fail + 1))
-        log "magiskd health probe failed ($magisk_fail/2)"
+        if [ "$mh_rc" = 2 ]; then
+          magisk_fail=2
+          log "magisk.db write check failed; policy grants would not persist"
+        else
+          log "magiskd health probe failed ($magisk_fail/2)"
+        fi
         if [ "$magisk_fail" -ge 2 ] && [ "$magisk_disabled" != 1 ]; then
           for p in $(pidof magiskd 2>/dev/null); do kill -9 "$p" 2>/dev/null; done
-          log "restarting a wedged magiskd"
+          if [ "$mh_rc" = 2 ]; then
+            log "restarting magiskd to recover a writable policy database"
+          else
+            log "restarting a wedged magiskd"
+          fi
           magisk_fail=0
           magisk_next_try=0
           magisk_restarts=$((magisk_restarts + 1))
           if [ "$magisk_restarts" -le "$MAX_MAGISK_RESTARTS" ] && start_magiskd; then
             bridge_maintenance 1
+            if [ "$mh_rc" = 2 ]; then
+              seed_policies || log "policy reseed failed after database restart"
+            fi
           else
             magisk_next_try=$(( $(date +%s) + 300 ))
-            log "wedged magiskd did not restart"
+            if [ "$mh_rc" = 2 ]; then
+              log "magiskd did not restart for database repair"
+            else
+              log "wedged magiskd did not restart"
+            fi
             if [ "$magisk_restarts" -ge "$MAX_MAGISK_RESTARTS" ]; then
               magisk_disabled=1
               log "magiskd restart budget exhausted; using the uid-0 daemon"
