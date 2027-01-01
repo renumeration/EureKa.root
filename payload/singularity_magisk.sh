@@ -1115,13 +1115,11 @@ if pgrep -x magiskd >/dev/null 2>&1; then
   # daemon-restart pattern used above for the su-prompt shim, plus the boot
   # stages after post-fs-data so the zygisk loader is injected and armed.
   if [ "$healthy" = 1 ] && [ "$FIX_MODE" = 1 ] && pgrep -x magiskd >/dev/null 2>&1; then
-    log "zygisk fix: enabling Zygisk and restarting magiskd (same tmpfs and binaries)"
-    if [ "$(zygisk_state)" = "active" ]; then
-      log "zygisk already active"
-      res "sl_magisk=already_active"
-      res "sl_magisk_zygisk=active"
-      exit 0
-    fi
+    # Keep going even when Zygisk is already active. A Zygisk module installed after
+    # the last boot (e.g. Vector) needs Magisk's post-fs-data/service stages rerun so
+    # its service.sh can start the module daemon; returning early here leaves that
+    # daemon unstarted and looks like Vector "refusing" to start.
+    log "zygisk fix: reloading Zygisk and module services (restarting magiskd on the same tmpfs and binaries)"
     if ! "$MAGISKTMP/magisk64" --sqlite "INSERT OR REPLACE INTO settings(key,value) VALUES('zygisk',1)" >/dev/null 2>&1; then
       die zygisk_db "could not enable zygisk in Magisk settings"
     fi

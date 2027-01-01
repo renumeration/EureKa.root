@@ -914,7 +914,7 @@ public class MainActivity extends Activity {
         getSharedPreferences("eureka", MODE_PRIVATE).edit().putBoolean("zygisk_restart_pending", false).apply();
         String mod = info.modules > 0 ? " (" + info.modules + " Zygisk module" + (info.modules == 1 ? "" : "s") + " present)" : "";
         if (info.active) {
-            emitTweak("zygisk", "active", "Zygisk is active in the running zygote" + mod + ".");
+            emitTweak("zygisk", "active", "Zygisk is active in the running zygote" + mod + ". Tap Reload Zygisk modules after installing a Zygisk module.");
         } else if ("armed".equals(info.state)) {
             emitTweak("zygisk", "armed", "Zygisk is armed — Magisk has the loader injected and the native bridge is set. Restart the VR framework to apply it: tap Fix Zygisk.");
         } else if ("pending".equals(info.state)) {
@@ -969,15 +969,22 @@ public class MainActivity extends Activity {
     private void restartZygoteForZygisk() {
         try {
             getSharedPreferences("eureka", MODE_PRIVATE).edit().putBoolean("zygisk_restart_pending", true).commit();
-            emitLog("Requesting zygote restart to load Zygisk. EureKA.root closes while the VR framework restarts.");
-            emitTweak("zygisk", "working", "Restarting the VR framework now — EureKA.root will close and the headset UI returns in about 30 seconds. Root stays active.");
-            try {
-                Thread.sleep(500);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
-            AdbResult r = adb(20000, "shell", "su -c 'setprop ctl.restart zygote'");
+            emitLog("Queueing a detached zygote reload (8s delay) to load Zygisk. EureKA.root closes when the VR framework restarts.");
+            emitTweak("zygisk", "working", "Zygisk is ready. The VR framework will restart in about 8 seconds and return in about a minute — the screen may show the boot animation and go black while it reloads. Keep the headset awake; root stays active.");
+            // Queue the reload detached from this app/ADB session. The immediate
+            // setprop path could outrun the restarted guard and leave a new zygote
+            // without its /debug_ramdisk bridge (black screen). A delayed, detached
+            // reload mirrors HorizonX's tested Zygisk activation sequence.
+            String cmd = "su -c 'setsid sh -c \"sleep 8; setprop ctl.restart zygote; "
+                    + "echo rc=\\$? > /data/local/tmp/eureka_zygote_reload.log\" "
+                    + ">/dev/null 2>&1 </dev/null & echo __EUREKA_ZYGOTE_RELOAD__' 2>&1";
+            AdbResult r = adb(20000, "shell", cmd);
             emitLog(r.out.trim());
+            if (!r.out.contains("__EUREKA_ZYGOTE_RELOAD__")) {
+                getSharedPreferences("eureka", MODE_PRIVATE).edit().putBoolean("zygisk_restart_pending", false).apply();
+                emitLog("Could not queue the zygote reload; root remains active. Reboot and root again, or retry Fix Zygisk.");
+                emitTweak("zygisk", "error", "Could not queue the VR framework reload. Retry Fix Zygisk; if it keeps failing, reboot and root again.");
+            }
         } catch (Exception e) {
             emitLog("Zygote restart request ended: " + e);
         }
@@ -995,14 +1002,12 @@ public class MainActivity extends Activity {
         try {
             emitTweak("zygisk", "working", "Checking Zygisk state...");
             ZygiskInfo before = readZygiskStatus();
-            if (before.active) {
-                emitZygiskStatus(before);
-                return;
-            }
-            if (before.armed) {
-                emitTweak("zygisk", "working", "Zygisk is armed. Restarting the VR framework...");
-                restartZygoteForZygisk();
-                return;
+            // Always run the full fix/reload path, even when Zygisk is already active.
+            // A newly installed Zygisk module (Vector, etc.) needs Magisk's service stage
+            // rerun so its service.sh can start the module's daemon.
+            boolean reloadModules = before.active || before.armed;
+            if (reloadModules) {
+                emitTweak("zygisk", "working", "Reloading Zygisk and module services...");
             }
             emitTweak("zygisk", "working", "Preparing the Zygisk payload...");
             if (!pushBundledZygiskMagisk()) {
@@ -1015,17 +1020,19 @@ public class MainActivity extends Activity {
                 emitTweak("zygisk", "error", "Could not stage the Magisk payload files. Re-root the headset and retry.");
                 return;
             }
-            emitTweak("zygisk", "working", "Enabling Zygisk and reinitializing Magisk. This can take a minute...");
+            emitTweak("zygisk", "working", reloadModules
+                    ? "Reloading Zygisk modules and reinitializing Magisk. This can take a minute..."
+                    : "Enabling Zygisk and reinitializing Magisk. This can take a minute...");
             AdbResult r = runRootScript("eureka_zygisk_fix.sh", readAssetText("zygisk_fix.sh"), 240000);
             for (String line : r.out.split("\\r?\\n")) emitLog(line);
             emitTweak("zygisk", "working", "Verifying Zygisk state...");
             ZygiskInfo after = readZygiskStatus();
-            if (after.active) {
-                emitZygiskStatus(after);
-                return;
-            }
-            if (after.armed) {
-                emitTweak("zygisk", "working", "Zygisk enabled. Restarting the VR framework...");
+            if (after.active || after.armed) {
+                // Even an "active" reading can come from the old zygote that still maps
+                // libzygisk.so. Restart it so the refreshed module set is loaded.
+                emitTweak("zygisk", "working", reloadModules
+                        ? "Zygisk modules reloaded. Restarting the VR framework..."
+                        : "Zygisk enabled. Restarting the VR framework...");
                 restartZygoteForZygisk();
                 return;
             }

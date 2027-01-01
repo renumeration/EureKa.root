@@ -9,6 +9,7 @@
     --bg:#0f1014; --side:#12131a; --card:#171821; --card2:#20222e;
     --border:#282a38; --text:#eef0f6; --muted:#8b8ea3; --accent:#8b5cf6; --accent2:#7c4ddb;
     --green:#2f9e62; --red:#c04545; --amber:#d99a2b; --input:#0b0c10;
+    --warn-h:36px;
   }
   *{box-sizing:border-box; -webkit-tap-highlight-color:transparent;}
   html,body{margin:0; height:100%; background:var(--bg); color:var(--text); font-family:Roboto,"Segoe UI",system-ui,sans-serif; overflow:hidden;}
@@ -21,7 +22,9 @@
   @keyframes drift{0%{transform:translate3d(-2%,-1%,0) scale(1);}100%{transform:translate3d(2%,2%,0) scale(1.06);}}
   @keyframes fadeUp{from{opacity:0; transform:translateY(6px);}to{opacity:1; transform:none;}}
   @keyframes rootGlow{0%,100%{box-shadow:0 0 0 rgba(139,92,246,0);}50%{box-shadow:0 0 28px rgba(139,92,246,.45);}}
-  .app{display:flex; height:100vh; width:100vw;}
+  .cranberry-warning{position:fixed; top:0; left:0; right:0; height:var(--warn-h); z-index:200; display:flex; align-items:center; justify-content:center; gap:8px; padding:0 12px; background:linear-gradient(90deg,#3a2a10,#46300c 50%,#3a2a10); border-bottom:1px solid #d99a2b; color:#ffd98a; font-size:13px; font-weight:700; letter-spacing:.1px; white-space:nowrap; overflow:hidden; box-shadow:0 2px 14px rgba(0,0,0,.45);}
+  .cranberry-warning .warn-ico{width:16px; height:16px; flex:0 0 auto; color:#ffb020;}
+  .app{display:flex; margin-top:var(--warn-h); height:calc(100vh - var(--warn-h)); width:100vw;}
   .sidebar{width:240px; flex:0 0 240px; background:rgba(18,19,26,.92); border-right:1px solid var(--border); padding:26px 14px 18px; display:flex; flex-direction:column; position:relative; z-index:1;}
   .brand{font-size:27px; font-weight:800; color:var(--accent); letter-spacing:-0.5px; padding:0 10px;}
   .brand-sub{font-size:10px; font-weight:700; letter-spacing:1px; color:#6c6f86; padding:4px 11px 20px; border-bottom:1px solid var(--border); margin-bottom:16px;}
@@ -58,7 +61,7 @@
   .msg.green{color:var(--green);} .msg.amber{color:var(--amber);} .msg.red{color:var(--red);} .msg.accent{color:var(--accent);}
   .progress{height:5px; background:#22242f; border-radius:3px; overflow:hidden; margin:8px 0 4px; display:none;}
   .progress > div{height:100%; width:0%; background:var(--accent); transition:width .2s;}
-  .console{background:var(--input); border-radius:8px; padding:14px 16px; font-family:"Roboto Mono",Consolas,monospace; font-size:12.5px; line-height:1.5; color:#d7dae6; height:calc(100vh - 220px); min-height:240px; overflow:auto; white-space:pre-wrap; word-break:break-word; margin-top:12px;}
+  .console{background:var(--input); border-radius:8px; padding:14px 16px; font-family:"Roboto Mono",Consolas,monospace; font-size:12.5px; line-height:1.5; color:#d7dae6; height:calc(100vh - 220px - var(--warn-h)); min-height:240px; overflow:auto; white-space:pre-wrap; word-break:break-word; margin-top:12px;}
   .cmd-row{display:flex; gap:8px; margin-top:10px;}
   .cmd-row input{flex:1; height:40px; border-radius:7px; border:1px solid #3a3c4d; background:var(--input); color:var(--text); padding:0 12px; font-family:"Roboto Mono",Consolas,monospace; font-size:13px; outline:none;}
   .cmd-row input:focus{border-color:var(--accent);}
@@ -85,7 +88,7 @@
   .handnote .btn-row{margin:8px 0 6px;}
   .handnote a{color:#c4b5fd; font-weight:700; text-decoration:none;}
   .discord-btn{background:#5865f2; color:#fff;}
-  .modal-back{position:fixed; inset:0; background:rgba(0,0,0,.65); display:none; align-items:center; justify-content:center; z-index:50; padding:20px;}
+  .modal-back{position:fixed; inset:var(--warn-h) 0 0 0; background:rgba(0,0,0,.65); display:none; align-items:center; justify-content:center; z-index:50; padding:20px;}
   .modal-back.open{display:flex;}
   .modal{width:620px; max-width:96vw; max-height:94vh; overflow:auto; background:#15161d; border:1px solid var(--border); border-radius:12px; padding:24px;}
   .modal h2{margin:0 0 6px; font-size:22px;}
@@ -111,6 +114,10 @@
 </style>
 </head>
 <body>
+<div class="cranberry-warning" role="alert" aria-label="Caution: Cranberry is de-functional with vector.">
+  <svg class="warn-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.6 1.5 20.8h21L12 2.6Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M12 8.8v5.4" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"/><circle cx="12" cy="17.3" r="1.15" fill="currentColor"/></svg>
+  <span>Cranberry is de-functional with vector.</span>
+</div>
 <div class="app">
   <aside class="sidebar">
     <div class="brand">EureKa.root</div>
@@ -123,7 +130,7 @@
     </nav>
     <div class="side-foot">
       <div class="dev-dot" id="sideDevice">● No device info</div>
-      <div class="ver">v1.60.2</div>
+      <div class="ver">v1.60.3</div>
     </div>
   </aside>
 
@@ -205,7 +212,7 @@
       </div>
       <div class="card about-card">
         <h3>Zygisk</h3>
-        <div class="msg" style="margin-top:0;">Enable Magisk Zygisk for Zygisk modules. Fix Zygisk reinitializes Magisk and then restarts the VR framework — EureKA.root closes for about 30 seconds; root stays active.</div>
+        <div class="msg" style="margin-top:0;">Enable Magisk Zygisk for Zygisk modules. After installing or updating a Zygisk module, tap <b>Fix Zygisk</b> again — it becomes <b>Reload Zygisk modules</b> when Zygisk is active — to rerun Magisk's module services and restart the VR framework. The reload can show the boot animation and a short black screen before the UI returns (about a minute); root stays active.</div>
         <div class="btn-row" style="margin:10px 0 6px;">
           <button class="btn small" id="zygiskFixBtn">Fix Zygisk</button>
           <button class="btn small" id="zygiskRefreshBtn">Refresh status</button>
@@ -559,7 +566,11 @@
         zm.className = 'msg' + (ev.state === 'active' ? ' green' : ev.state === 'error' ? ' red' : ev.state === 'working' ? ' accent' : ' amber');
       }
       const zbtn = $('zygiskFixBtn');
-      if (zbtn) zbtn.disabled = ev.state === 'working';
+      if (zbtn){
+        zbtn.disabled = ev.state === 'working';
+        if (ev.state === 'active') zbtn.textContent = 'Reload Zygisk modules';
+        else if (ev.state !== 'working') zbtn.textContent = 'Fix Zygisk';
+      }
     }
     else if (ev.type === 'frida'){
       S.frida = ev.state || '';
@@ -725,10 +736,14 @@
   $('otaRefreshBtn').addEventListener('click', () => { if (typeof Android !== 'undefined') Android.checkOtaBlock(); });
   $('zygiskFixBtn').addEventListener('click', () => {
     if (typeof Android === 'undefined') return;
-    if (S.zygisk === 'active'){ toast('Zygisk is already active'); Android.checkZygisk(); return; }
-    showConfirm('Fix Zygisk?', 'EureKA.root enables Zygisk in Magisk, reinitializes Magisk, then restarts the VR framework. The headset UI closes for about 30 seconds and EureKA.root closes; root stays active. Continue?', () => {
+    const reload = S.zygisk === 'active';
+    const title = reload ? 'Reload Zygisk modules?' : 'Fix Zygisk?';
+    const text = reload
+      ? 'Zygisk is active. This reinitializes Magisk, reruns installed module services (needed after installing or updating a Zygisk module so its daemon starts), then restarts the VR framework. The screen may show the boot animation and go black while the UI reloads (about a minute); EureKA.root closes and root stays active. Continue?'
+      : 'EureKA.root enables Zygisk in Magisk, reinitializes Magisk, reruns module services, then restarts the VR framework. The screen may show the boot animation and go black while the UI reloads (about a minute); EureKA.root closes and root stays active. Continue?';
+    showConfirm(title, text, () => {
       $('zygiskFixBtn').disabled = true;
-      $('zygiskMsg').textContent = 'Starting Zygisk fix…';
+      $('zygiskMsg').textContent = reload ? 'Reloading Zygisk modules…' : 'Starting Zygisk fix…';
       $('zygiskMsg').className = 'msg accent';
       Android.fixZygisk();
     });
